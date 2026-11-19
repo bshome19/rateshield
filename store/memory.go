@@ -23,8 +23,9 @@ func fnv1a(key string) uint64 {
 
 // Memory is a high-performance, sharded in-memory implementation of Store.
 type Memory struct {
-	shards  [numShards]*shard
-	closeCh chan struct{}
+	shards    [numShards]*shard
+	closeCh   chan struct{}
+	closeOnce sync.Once
 }
 
 type shard struct {
@@ -146,12 +147,9 @@ func (m *Memory) Reset(ctx context.Context, key string) error {
 
 // Close stops the cleanup goroutine.
 func (m *Memory) Close() error {
-	select {
-	case <-m.closeCh:
-		return nil
-	default:
+	m.closeOnce.Do(func() {
 		close(m.closeCh)
-	}
+	})
 	return nil
 }
 

@@ -394,6 +394,12 @@ func TestMemory_Close(t *testing.T) {
 	if err != nil {
 		t.Errorf("Close failed: %v", err)
 	}
+
+	// Idempotent close - calling again must not panic
+	err = m.Close()
+	if err != nil {
+		t.Errorf("Repeated Close failed: %v", err)
+	}
 }
 
 func TestMemory_StateFields(t *testing.T) {

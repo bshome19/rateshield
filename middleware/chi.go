@@ -81,10 +81,15 @@ func Chi(cfg ChiConfig) func(http.Handler) http.Handler {
 
 // defaultChiErrorHandler is the default error handler for Chi.
 func defaultChiErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
+	retryAfterSec := int64(result.RetryAfter.Seconds())
+	if retryAfterSec <= 0 && result.RetryAfter > 0 {
+		retryAfterSec = 1
+	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSec, 10))
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = w.Write([]byte(`{"error":"rate limit exceeded","retry_after":` +
-		strconv.FormatInt(int64(result.RetryAfter.Seconds()), 10) + `}`))
+		strconv.FormatInt(retryAfterSec, 10) + `}`))
 }
 
 // ChiSimple is a simplified Chi middleware that uses sensible defaults.
