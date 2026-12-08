@@ -1,7 +1,8 @@
-// Package middleware provides HTTP middleware for rate limiting.
+// Package middleware provides core stdlib HTTP rate-limiting middleware and shared header helpers.
 package middleware
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -29,8 +30,21 @@ type Config struct {
 	Skip func(r *http.Request) bool
 }
 
-// setRateLimitHeaders sets standard and IETF rate limit headers.
-func setRateLimitHeaders(w http.ResponseWriter, result *rateshield.Result) {
+// FormatRetryAfterSeconds converts a sub-second or multi-second RetryAfter duration
+// into RFC-compliant whole seconds rounded up (returns 0 when d <= 0).
+func FormatRetryAfterSeconds(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	secs := int64(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		return 1
+	}
+	return secs
+}
+
+// SetRateLimitHeaders sets both legacy X-RateLimit-* and modern IETF RateLimit-* headers.
+func SetRateLimitHeaders(w http.ResponseWriter, result *rateshield.Result) {
 	limitStr := strconv.FormatInt(result.Limit, 10)
 	remainingStr := strconv.FormatInt(result.Remaining, 10)
 	resetUnix := strconv.FormatInt(result.ResetAt.Unix(), 10)
@@ -44,22 +58,24 @@ func setRateLimitHeaders(w http.ResponseWriter, result *rateshield.Result) {
 	w.Header().Set("RateLimit-Limit", limitStr)
 	w.Header().Set("RateLimit-Remaining", remainingStr)
 
-	resetDelta := int64(time.Until(result.ResetAt).Seconds())
-	if resetDelta < 0 {
-		resetDelta = 0
-	}
+	resetDelta := FormatRetryAfterSeconds(time.Until(result.ResetAt))
 	w.Header().Set("RateLimit-Reset", strconv.FormatInt(resetDelta, 10))
 }
 
-// defaultErrorHandler is the default handler for rate limit exceeded errors.
-func defaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
-	retryAfterSec := int64(result.RetryAfter.Seconds())
-	if retryAfterSec <= 0 && result.RetryAfter > 0 {
-		retryAfterSec = 1
-	}
+func setRateLimitHeaders(w http.ResponseWriter, result *rateshield.Result) {
+	SetRateLimitHeaders(w, result)
+}
+
+// DefaultErrorHandler writes a standard 429 JSON error response with Retry-After header.
+func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
+	retryAfterSec := FormatRetryAfterSeconds(result.RetryAfter)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSec, 10))
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = w.Write([]byte(`{"error":"rate limit exceeded","retry_after":` +
 		strconv.FormatInt(retryAfterSec, 10) + `}`))
+}
+
+func defaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
+	DefaultErrorHandler(w, r, result)
 }

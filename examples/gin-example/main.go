@@ -10,7 +10,7 @@ import (
 
 	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/algorithms"
-	"github.com/bshome19/rateshield/middleware"
+	rgin "github.com/bshome19/rateshield/middleware/gin"
 	"github.com/bshome19/rateshield/store"
 	"github.com/gin-gonic/gin"
 )
@@ -37,7 +37,7 @@ func main() {
 	r.Use(gin.Recovery())
 
 	// Apply global rate limiting by IP
-	r.Use(middleware.Gin(middleware.GinConfig{
+	r.Use(rgin.Gin(rgin.GinConfig{
 		Limiter:      limiter,
 		KeyExtractor: rateshield.KeyByIP,
 	}))
@@ -58,7 +58,7 @@ func main() {
 	})
 
 	api := r.Group("/api")
-	api.Use(middleware.Gin(middleware.GinConfig{
+	api.Use(rgin.Gin(rgin.GinConfig{
 		Limiter:      apiLimiter,
 		KeyExtractor: rateshield.KeyByIPAndEndpoint,
 	}))

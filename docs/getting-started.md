@@ -83,7 +83,8 @@ handler := middleware.Stdlib(middleware.Config{
 })(yourHandler)
 
 // For Gin
-router.Use(middleware.GinSimple(limiter))
+import rgin "github.com/bshome19/rateshield/middleware/gin"
+router.Use(rgin.GinSimple(limiter))
 ```
 
 ## Next Steps

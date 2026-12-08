@@ -21,11 +21,23 @@ func fnv1a(key string) uint64 {
 	return hash
 }
 
+// MemoryConfig configures the sharded in-memory rate-limit store.
+type MemoryConfig struct {
+	// CleanupInterval controls how frequently expired keys are swept (default: 30s).
+	CleanupInterval time.Duration
+
+	// MaxEntries optionally caps total retained keys across all 64 shards (<= 0 means unlimited).
+	// When full, expired keys are evicted first, followed by earliest-expiring keys.
+	MaxEntries int
+}
+
 // Memory is a high-performance, sharded in-memory implementation of Store.
 type Memory struct {
-	shards    [numShards]*shard
-	closeCh   chan struct{}
-	closeOnce sync.Once
+	shards          [numShards]*shard
+	maxPerShard     int
+	cleanupInterval time.Duration
+	closeCh         chan struct{}
+	closeOnce       sync.Once
 }
 
 type shard struct {
@@ -44,10 +56,30 @@ type memEntry struct {
 	expiresAt time.Time
 }
 
-// NewMemory creates a new sharded in-memory store.
+// NewMemory creates a new sharded in-memory store with default cleanup settings.
 func NewMemory() *Memory {
+	return NewMemoryWithConfig(MemoryConfig{})
+}
+
+// NewMemoryWithConfig creates a new sharded in-memory store with explicit cleanup and capacity limits.
+func NewMemoryWithConfig(cfg MemoryConfig) *Memory {
+	interval := cfg.CleanupInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+
+	maxPerShard := 0
+	if cfg.MaxEntries > 0 {
+		maxPerShard = (cfg.MaxEntries + numShards - 1) / numShards
+		if maxPerShard < 1 {
+			maxPerShard = 1
+		}
+	}
+
 	m := &Memory{
-		closeCh: make(chan struct{}),
+		maxPerShard:     maxPerShard,
+		cleanupInterval: interval,
+		closeCh:         make(chan struct{}),
 	}
 	for i := 0; i < numShards; i++ {
 		m.shards[i] = &shard{
@@ -58,6 +90,35 @@ func NewMemory() *Memory {
 	go m.cleanup()
 
 	return m
+}
+
+func (m *Memory) ensureCapacityLocked(s *shard, now time.Time) {
+	if m.maxPerShard <= 0 || len(s.data) < m.maxPerShard {
+		return
+	}
+	// 1. Reclaim already-expired entries first.
+	for k, entry := range s.data {
+		if now.After(entry.expiresAt) {
+			delete(s.data, k)
+		}
+	}
+	if len(s.data) < m.maxPerShard {
+		return
+	}
+	// 2. Evict entry closest to expiration when all slots remain active.
+	var oldestKey string
+	var oldestExpiry time.Time
+	first := true
+	for k, entry := range s.data {
+		if first || entry.expiresAt.Before(oldestExpiry) {
+			oldestKey = k
+			oldestExpiry = entry.expiresAt
+			first = false
+		}
+	}
+	if !first {
+		delete(s.data, oldestKey)
+	}
 }
 
 func (m *Memory) getShard(key string) *shard {
@@ -101,12 +162,17 @@ func (m *Memory) Set(ctx context.Context, key string, state *State, ttl time.Dur
 	reqsCopy := make([]time.Time, len(state.Requests))
 	copy(reqsCopy, state.Requests)
 
+	now := time.Now()
+	if _, exists := s.data[key]; !exists {
+		m.ensureCapacityLocked(s, now)
+	}
+
 	s.data[key] = &memEntry{
 		tokens:    state.Tokens,
 		lastUpd:   state.LastUpdate,
 		count:     state.Count,
 		requests:  reqsCopy,
-		expiresAt: time.Now().Add(ttl),
+		expiresAt: now.Add(ttl),
 	}
 
 	return nil
@@ -126,6 +192,7 @@ func (m *Memory) Increment(ctx context.Context, key string, ttl time.Duration) (
 		return e.count, nil
 	}
 
+	m.ensureCapacityLocked(s, now)
 	s.data[key] = &memEntry{
 		count:     1,
 		lastUpd:   now,
@@ -164,6 +231,9 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 	now := time.Now()
 	e, ok := s.data[key]
 	if !ok || now.After(e.expiresAt) {
+		if !ok {
+			m.ensureCapacityLocked(s, now)
+		}
 		e = &memEntry{
 			tokens:  float64(capacity),
 			lastUpd: now,
@@ -247,6 +317,9 @@ func (m *Memory) AllowFixedWindow(ctx context.Context, key string, limit int64, 
 
 	e, ok := s.data[key]
 	if !ok || now.After(e.expiresAt) {
+		if !ok {
+			m.ensureCapacityLocked(s, now)
+		}
 		e = &memEntry{
 			count:     0,
 			windowNum: currentWindowNum,
@@ -259,7 +332,13 @@ func (m *Memory) AllowFixedWindow(ctx context.Context, key string, limit int64, 
 		e.lastUpd = now
 	}
 
-	e.expiresAt = windowEnd.Add(window)
+	expiry := windowEnd.Add(window)
+	if ttl > 0 {
+		if ttlExp := now.Add(ttl); ttlExp.After(expiry) {
+			expiry = ttlExp
+		}
+	}
+	e.expiresAt = expiry
 
 	allowed := (e.count + n) <= limit
 	if allowed {
@@ -307,6 +386,9 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 
 	e, ok := s.data[key]
 	if !ok || now.After(e.expiresAt) {
+		if !ok {
+			m.ensureCapacityLocked(s, now)
+		}
 		e = &memEntry{
 			count:     0,
 			prevCount: 0,
@@ -325,7 +407,13 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 		e.lastUpd = now
 	}
 
-	e.expiresAt = windowEnd.Add(window)
+	expiry := windowEnd.Add(window)
+	if ttl > 0 {
+		if ttlExp := now.Add(ttl); ttlExp.After(expiry) {
+			expiry = ttlExp
+		}
+	}
+	e.expiresAt = expiry
 
 	timeIntoWindowMs := now.UnixMilli() - windowStartMs
 	weight := 1.0 - (float64(timeIntoWindowMs) / float64(windowMs))
@@ -375,6 +463,9 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 
 	e, ok := s.data[key]
 	if !ok || now.After(e.expiresAt) {
+		if !ok {
+			m.ensureCapacityLocked(s, now)
+		}
 		e = &memEntry{
 			requests: make([]time.Time, 0, 16),
 			lastUpd:  now,
@@ -390,9 +481,14 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 		cutoff++
 	}
 	if cutoff > 0 {
-		// Re-slice to remove expired timestamps
-		copy(e.requests, e.requests[cutoff:])
-		e.requests = e.requests[:len(e.requests)-cutoff]
+		// Re-slice to remove expired timestamps and release large backing arrays if emptied
+		rem := len(e.requests) - cutoff
+		if rem == 0 && cap(e.requests) > 64 {
+			e.requests = make([]time.Time, 0, 16)
+		} else {
+			copy(e.requests, e.requests[cutoff:])
+			e.requests = e.requests[:rem]
+		}
 	}
 
 	currentCount := int64(len(e.requests))
@@ -441,7 +537,7 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 }
 
 func (m *Memory) cleanup() {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(m.cleanupInterval)
 	defer ticker.Stop()
 
 	for {
@@ -459,10 +555,14 @@ func (m *Memory) removeExpired() {
 	for i := 0; i < numShards; i++ {
 		s := m.shards[i]
 		s.mu.Lock()
+		hadEntries := len(s.data) > 0
 		for key, e := range s.data {
 			if now.After(e.expiresAt) {
 				delete(s.data, key)
 			}
+		}
+		if hadEntries && len(s.data) == 0 {
+			s.data = make(map[string]*memEntry)
 		}
 		s.mu.Unlock()
 	}

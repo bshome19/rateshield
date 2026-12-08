@@ -119,4 +119,12 @@ func TestFallbackStore_CircuitBreakerTrips(t *testing.T) {
 	if errCount != 2 {
 		t.Fatalf("expected errCount to remain 2 because breaker is open, got %d", errCount)
 	}
+
+	// Reset while breaker is OPEN must bypass primary without calling errStore
+	if err := fb.Reset(ctx, "u1"); err != nil {
+		t.Fatalf("expected nil Reset error when breaker is open and secondary resets cleanly, got %v", err)
+	}
+	if errCount != 2 {
+		t.Fatalf("expected primary Reset to be skipped while breaker is open, errCount=%d", errCount)
+	}
 }

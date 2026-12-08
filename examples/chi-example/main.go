@@ -11,7 +11,7 @@ import (
 
 	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/algorithms"
-	"github.com/bshome19/rateshield/middleware"
+	rchi "github.com/bshome19/rateshield/middleware/chi"
 	"github.com/bshome19/rateshield/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -34,7 +34,7 @@ func main() {
 	r := chi.NewRouter()
 
 	// Apply global rate limiting
-	r.Use(middleware.Chi(middleware.ChiConfig{
+	r.Use(rchi.Chi(rchi.ChiConfig{
 		Limiter:      limiter,
 		KeyExtractor: rateshield.KeyByIP,
 		Skip: func(req *http.Request) bool {
@@ -65,7 +65,7 @@ func main() {
 			Store:    memStore,
 		})
 
-		r.Use(middleware.Chi(middleware.ChiConfig{
+		r.Use(rchi.Chi(rchi.ChiConfig{
 			Limiter:      apiLimiter,
 			KeyExtractor: rateshield.KeyByIPAndEndpoint,
 		}))

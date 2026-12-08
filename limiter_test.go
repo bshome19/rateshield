@@ -357,4 +357,49 @@ func TestErrors_Is(t *testing.T) {
 	if errors.Is(ErrRateLimitExceeded, ErrInvalidKey) {
 		t.Error("ErrRateLimitExceeded should not match ErrInvalidKey")
 	}
+	if ErrInvalidCost == nil || errors.Is(ErrInvalidCost, ErrInvalidKey) {
+		t.Error("ErrInvalidCost should be defined and distinct")
+	}
+}
+
+func TestLimiters_RejectInvalidCostAndNegativeTTL(t *testing.T) {
+	ctx := t.Context()
+
+	limiters := make([]Limiter, 0, 4)
+	tb, err := New(WithAlgorithm(TokenBucketAlgorithm), WithRate(10), WithCapacity(10))
+	if err != nil {
+		t.Fatalf("New TokenBucket: %v", err)
+	}
+	limiters = append(limiters, tb)
+
+	fw, err := New(WithAlgorithm(FixedWindowAlgorithm), WithLimit(10), WithWindow(time.Minute))
+	if err != nil {
+		t.Fatalf("New FixedWindow: %v", err)
+	}
+	limiters = append(limiters, fw)
+
+	swc, err := New(WithAlgorithm(SlidingWindowCounterAlgorithm), WithLimit(10), WithWindow(time.Minute))
+	if err != nil {
+		t.Fatalf("New SlidingWindowCounter: %v", err)
+	}
+	limiters = append(limiters, swc)
+
+	swl, err := New(WithAlgorithm(SlidingWindowAlgorithm), WithLimit(10), WithWindow(time.Minute))
+	if err != nil {
+		t.Fatalf("New SlidingWindow: %v", err)
+	}
+	limiters = append(limiters, swl)
+
+	for i, lim := range limiters {
+		defer func(l Limiter) { _ = l.Close() }(lim)
+		for _, badN := range []int64{0, -1, -50} {
+			if _, err := lim.AllowN(ctx, "k1", badN); !errors.Is(err, ErrInvalidCost) {
+				t.Errorf("limiter %d AllowN(%d) err = %v, want ErrInvalidCost", i, badN, err)
+			}
+		}
+	}
+
+	if _, err := New(WithAlgorithm(TokenBucketAlgorithm), WithRate(1), WithCapacity(1), WithTTL(-time.Second)); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("expected ErrInvalidConfig for negative TTL, got %v", err)
+	}
 }

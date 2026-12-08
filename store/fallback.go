@@ -67,10 +67,13 @@ func (fs *FallbackStore) handlePrimaryError(err error) {
 
 func (fs *FallbackStore) Reset(ctx context.Context, key string) error {
 	var firstErr error
-	if fs.primary != nil {
+	if fs.primary != nil && fs.breaker.Allow() {
 		if err := fs.primary.Reset(ctx, key); err != nil {
+			fs.breaker.ReportFailure()
 			fs.handlePrimaryError(err)
 			firstErr = err
+		} else {
+			fs.breaker.ReportSuccess()
 		}
 	}
 	// Always reset secondary too — prevents stale counters surviving a Redis

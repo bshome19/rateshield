@@ -1,6 +1,8 @@
 package circuit
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -92,5 +94,46 @@ func TestBreaker_HalfOpenFailure(t *testing.T) {
 	cb.ReportFailure()
 	if cb.State() != StateOpen {
 		t.Fatalf("expected open after failed probe, got %v", cb.State())
+	}
+	if cb.State().String() != "OPEN" {
+		t.Fatalf("expected State.String() == OPEN, got %s", cb.State().String())
+	}
+}
+
+func TestBreaker_HalfOpenSingleProbeConcurrent(t *testing.T) {
+	cb := New(Config{
+		FailureThreshold: 1,
+		SuccessThreshold: 2,
+		Cooldown:         15 * time.Millisecond,
+	})
+
+	cb.ReportFailure()
+	if cb.State() != StateOpen {
+		t.Fatalf("expected open state")
+	}
+
+	time.Sleep(25 * time.Millisecond)
+
+	const workers = 50
+	var admitted int64
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if cb.Allow() {
+				atomic.AddInt64(&admitted, 1)
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+
+	if admitted != 1 {
+		t.Fatalf("expected strictly 1 in-flight probe in StateHalfOpen, got %d", admitted)
 	}
 }

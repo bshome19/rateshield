@@ -1,10 +1,13 @@
-package middleware
+// Package gin provides Gin rate-limiting middleware backed by RateShield.
+package gin
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/bshome19/rateshield"
-	"github.com/gin-gonic/gin"
+	"github.com/bshome19/rateshield/middleware"
+	gingonic "github.com/gin-gonic/gin"
 )
 
 // GinConfig holds the configuration for Gin rate limiting middleware.
@@ -17,18 +20,20 @@ type GinConfig struct {
 	KeyExtractor rateshield.KeyExtractor
 
 	// ErrorHandler is called when rate limit is exceeded.
-	ErrorHandler func(c *gin.Context, result *rateshield.Result)
+	ErrorHandler func(c *gingonic.Context, result *rateshield.Result)
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
 	FailStrategy rateshield.FailStrategy
 
 	// Skip is a function to determine if rate limiting should be skipped.
-	Skip func(c *gin.Context) bool
+	Skip func(c *gingonic.Context) bool
 }
 
 // Gin returns a Gin middleware for rate limiting.
-func Gin(cfg GinConfig) gin.HandlerFunc {
-	// Set defaults
+func Gin(cfg GinConfig) gingonic.HandlerFunc {
+	if cfg.Limiter == nil {
+		return func(c *gingonic.Context) { c.Next() }
+	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = rateshield.KeyByIP
 	}
@@ -36,35 +41,30 @@ func Gin(cfg GinConfig) gin.HandlerFunc {
 		cfg.ErrorHandler = defaultGinErrorHandler
 	}
 
-	return func(c *gin.Context) {
-		// Check if we should skip rate limiting
+	return func(c *gingonic.Context) {
 		if cfg.Skip != nil && cfg.Skip(c) {
 			c.Next()
 			return
 		}
 
-		// Extract the rate limit key
 		key := cfg.KeyExtractor(c.Request)
 		if key == "" {
 			c.Next()
 			return
 		}
 
-		// Check rate limit
 		result, err := cfg.Limiter.Allow(c.Request.Context(), key)
 		if err != nil {
 			if cfg.FailStrategy == rateshield.FailClosed {
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "rate limit store error"})
+				c.AbortWithStatusJSON(http.StatusInternalServerError, gingonic.H{"error": "rate limit store error"})
 				return
 			}
 			c.Next()
 			return
 		}
 
-		// Set rate limit headers (legacy X-RateLimit-* + modern IETF RateLimit-*)
-		setRateLimitHeaders(c.Writer, result)
+		middleware.SetRateLimitHeaders(c.Writer, result)
 
-		// Check if rate limit exceeded
 		if !result.Allowed {
 			cfg.ErrorHandler(c, result)
 			c.Abort()
@@ -75,16 +75,17 @@ func Gin(cfg GinConfig) gin.HandlerFunc {
 	}
 }
 
-// defaultGinErrorHandler is the default error handler for Gin.
-func defaultGinErrorHandler(c *gin.Context, result *rateshield.Result) {
-	c.JSON(http.StatusTooManyRequests, gin.H{
+func defaultGinErrorHandler(c *gingonic.Context, result *rateshield.Result) {
+	retryAfterSec := middleware.FormatRetryAfterSeconds(result.RetryAfter)
+	c.Header("Retry-After", strconv.FormatInt(retryAfterSec, 10))
+	c.JSON(http.StatusTooManyRequests, gingonic.H{
 		"error":       "rate limit exceeded",
-		"retry_after": result.RetryAfter.Seconds(),
+		"retry_after": retryAfterSec,
 	})
 }
 
 // GinSimple is a simplified Gin middleware that uses sensible defaults.
-func GinSimple(limiter rateshield.Limiter) gin.HandlerFunc {
+func GinSimple(limiter rateshield.Limiter) gingonic.HandlerFunc {
 	return Gin(GinConfig{
 		Limiter: limiter,
 	})

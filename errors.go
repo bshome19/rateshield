@@ -14,4 +14,7 @@ var (
 
 	// ErrInvalidConfig is returned when the limiter configuration is invalid.
 	ErrInvalidConfig = errors.New("invalid rate limiter configuration")
+
+	// ErrInvalidCost is returned when a non-positive request cost n <= 0 is requested.
+	ErrInvalidCost = errors.New("invalid rate limit request cost")
 )

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -12,8 +13,11 @@ import (
 
 // Redis is a Redis-backed atomic implementation of Store for distributed rate limiting.
 type Redis struct {
-	client *redis.Client
-	prefix string
+	client          *redis.Client
+	prefix          string
+	skipCloseClient bool
+	closeOnce       sync.Once
+	closeErr        error
 
 	tbScript  *redis.Script
 	fwScript  *redis.Script
@@ -28,6 +32,9 @@ type RedisConfig struct {
 
 	// Prefix is the key prefix for all rate limit keys (default: "rateshield:").
 	Prefix string
+
+	// SkipCloseClient prevents Close() from closing Client when the caller manages Client's lifecycle.
+	SkipCloseClient bool
 }
 
 // NewRedis creates a new Redis-backed store.
@@ -107,7 +114,7 @@ func NewRedis(cfg RedisConfig) (*Redis, error) {
 		local windowEndMs = (windowNum + 1) * windowMs
 
 		local count = redis.call('INCRBY', windowKey, requested)
-		if count == requested then
+		if count == requested or redis.call('PTTL', windowKey) == -1 then
 			redis.call('PEXPIRE', windowKey, windowMs * 2)
 		end
 
@@ -156,7 +163,7 @@ func NewRedis(cfg RedisConfig) (*Redis, error) {
 		if (estimated + requested) <= limit then
 			allowed = 1
 			currCount = redis.call('INCRBY', currKey, requested)
-			if currCount == requested then
+			if currCount == requested or redis.call('PTTL', currKey) == -1 then
 				redis.call('PEXPIRE', currKey, windowMs * 2)
 			end
 			estimated = estimated + requested
@@ -231,12 +238,13 @@ func NewRedis(cfg RedisConfig) (*Redis, error) {
 	`)
 
 	return &Redis{
-		client:    cfg.Client,
-		prefix:    prefix,
-		tbScript:  tbScript,
-		fwScript:  fwScript,
-		swcScript: swcScript,
-		swlScript: swlScript,
+		client:          cfg.Client,
+		prefix:          prefix,
+		skipCloseClient: cfg.SkipCloseClient,
+		tbScript:        tbScript,
+		fwScript:        fwScript,
+		swcScript:       swcScript,
+		swlScript:       swlScript,
 	}, nil
 }
 
@@ -314,9 +322,15 @@ func (r *Redis) Reset(ctx context.Context, key string) error {
 	return nil
 }
 
-// Close closes the Redis connection.
+// Close closes the underlying Redis client idempotently unless SkipCloseClient is enabled.
 func (r *Redis) Close() error {
-	return r.client.Close()
+	if r.skipCloseClient {
+		return nil
+	}
+	r.closeOnce.Do(func() {
+		r.closeErr = r.client.Close()
+	})
+	return r.closeErr
 }
 
 func parseEvalResult(raw interface{}, now time.Time) (EvalResult, error) {

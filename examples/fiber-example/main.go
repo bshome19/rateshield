@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/bshome19/rateshield/algorithms"
-	"github.com/bshome19/rateshield/middleware"
+	rfiber "github.com/bshome19/rateshield/middleware/fiber"
 	"github.com/bshome19/rateshield/store"
 	"github.com/gofiber/fiber/v2"
 )
@@ -34,9 +34,9 @@ func main() {
 	})
 
 	// Apply global rate limiting
-	app.Use(middleware.Fiber(middleware.FiberConfig{
+	app.Use(rfiber.Fiber(rfiber.FiberConfig{
 		Limiter:      limiter,
-		KeyExtractor: middleware.FiberKeyByIP(),
+		KeyExtractor: rfiber.FiberKeyByIP(),
 	}))
 
 	// Root endpoint
@@ -60,9 +60,9 @@ func main() {
 	})
 
 	api := app.Group("/api")
-	api.Use(middleware.Fiber(middleware.FiberConfig{
+	api.Use(rfiber.Fiber(rfiber.FiberConfig{
 		Limiter:      apiLimiter,
-		KeyExtractor: middleware.FiberKeyByIPAndRoute(),
+		KeyExtractor: rfiber.FiberKeyByIPAndRoute(),
 	}))
 
 	api.Get("/users", func(c *fiber.Ctx) error {

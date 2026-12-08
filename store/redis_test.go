@@ -121,3 +121,38 @@ func TestNewRedis_NilClient(t *testing.T) {
 		t.Error("Expected error when Client is nil")
 	}
 }
+
+func TestRedisStore_IdempotentCloseAndSkipCloseClient(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer mr.Close()
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("first Close failed: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("second Close must be idempotent, got %v", err)
+	}
+
+	mr2, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis run: %v", err)
+	}
+	defer mr2.Close()
+
+	sharedClient := redis.NewClient(&redis.Options{Addr: mr2.Addr()})
+	defer func() { _ = sharedClient.Close() }()
+
+	sharedStore, err := NewRedis(RedisConfig{
+		Client:          sharedClient,
+		SkipCloseClient: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRedis SkipCloseClient: %v", err)
+	}
+	if err := sharedStore.Close(); err != nil {
+		t.Fatalf("SkipCloseClient Close failed: %v", err)
+	}
+	if err := sharedClient.Ping(context.Background()).Err(); err != nil {
+		t.Fatalf("expected shared Redis client to remain open when SkipCloseClient=true, got %v", err)
+	}
+}

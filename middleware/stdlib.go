@@ -6,13 +6,16 @@ import (
 	"github.com/bshome19/rateshield"
 )
 
-// Stdlib returns a middleware for the standard net/http library.
+// Stdlib returns a middleware for the standard net/http library (also directly compatible with Chi).
 func Stdlib(cfg Config) func(http.Handler) http.Handler {
+	if cfg.Limiter == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = rateshield.KeyByIP
 	}
 	if cfg.ErrorHandler == nil {
-		cfg.ErrorHandler = defaultErrorHandler
+		cfg.ErrorHandler = DefaultErrorHandler
 	}
 
 	return func(next http.Handler) http.Handler {
@@ -38,7 +41,7 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			setRateLimitHeaders(w, result)
+			SetRateLimitHeaders(w, result)
 
 			if !result.Allowed {
 				cfg.ErrorHandler(w, r, result)

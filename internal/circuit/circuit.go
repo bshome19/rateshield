@@ -21,12 +21,28 @@ const (
 	StateHalfOpen
 )
 
+// String returns the human-readable circuit breaker state name.
+func (s State) String() string {
+	switch s {
+	case StateClosed:
+		return "CLOSED"
+	case StateOpen:
+		return "OPEN"
+	case StateHalfOpen:
+		return "HALF_OPEN"
+	default:
+		return "UNKNOWN"
+	}
+}
+
 // Breaker implements a fast, lock-free on hot-path circuit breaker.
 type Breaker struct {
-	state          int32 // State atomic
-	failureCount   int64
-	successCount   int64
-	openUntil      int64 // unix nano
+	state            int32 // State atomic
+	halfOpenInFlight int32 // atomic guard ensuring single in-flight probe in StateHalfOpen
+	failureCount     int64
+	successCount     int64
+	openUntil        int64  // unix nano
+	generation       uint64 // monotonic epoch guarding against stale cross-cycle trips
 
 	failureThreshold int64
 	successThreshold int64
@@ -67,29 +83,35 @@ func New(cfg Config) *Breaker {
 }
 
 // Allow returns true if the primary store should be attempted.
+// In StateHalfOpen, at most one concurrent probe is permitted at a time to avoid a thundering herd.
 func (b *Breaker) Allow() bool {
 	st := State(atomic.LoadInt32(&b.state))
 	if st == StateClosed {
 		return true
 	}
 
-	now := time.Now().UnixNano()
 	if st == StateOpen {
 		openUntil := atomic.LoadInt64(&b.openUntil)
-		if now < openUntil {
+		if time.Now().UnixNano() < openUntil {
 			return false
 		}
 
-		// Cooldown elapsed, attempt transition to half-open
+		// Cooldown elapsed: transition to half-open and try to acquire the single probe slot.
 		if atomic.CompareAndSwapInt32(&b.state, int32(StateOpen), int32(StateHalfOpen)) {
 			atomic.StoreInt64(&b.successCount, 0)
+			return atomic.CompareAndSwapInt32(&b.halfOpenInFlight, 0, 1)
+		}
+		st = State(atomic.LoadInt32(&b.state))
+		if st == StateClosed {
 			return true
 		}
-		return State(atomic.LoadInt32(&b.state)) == StateHalfOpen
+		if st != StateHalfOpen {
+			return false
+		}
 	}
 
-	// StateHalfOpen: allow probing
-	return true
+	// StateHalfOpen: admit only one in-flight probe at a time.
+	return atomic.CompareAndSwapInt32(&b.halfOpenInFlight, 0, 1)
 }
 
 // ReportSuccess records a successful call to the primary store.
@@ -101,12 +123,15 @@ func (b *Breaker) ReportSuccess() {
 	}
 
 	if st == StateHalfOpen {
+		atomic.StoreInt32(&b.halfOpenInFlight, 0)
 		succ := atomic.AddInt64(&b.successCount, 1)
 		if succ >= b.successThreshold {
 			b.mu.Lock()
-			if State(b.state) == StateHalfOpen {
+			if State(atomic.LoadInt32(&b.state)) == StateHalfOpen {
 				atomic.StoreInt64(&b.failureCount, 0)
 				atomic.StoreInt64(&b.successCount, 0)
+				atomic.StoreInt32(&b.halfOpenInFlight, 0)
+				atomic.AddUint64(&b.generation, 1)
 				atomic.StoreInt32(&b.state, int32(StateClosed))
 			}
 			b.mu.Unlock()
@@ -117,29 +142,37 @@ func (b *Breaker) ReportSuccess() {
 // ReportFailure records a failed call to the primary store.
 func (b *Breaker) ReportFailure() {
 	st := State(atomic.LoadInt32(&b.state))
+	gen := atomic.LoadUint64(&b.generation)
 
 	if st == StateHalfOpen {
 		// Probe failed, immediately trip back to open with full cooldown
-		b.trip()
+		atomic.StoreInt32(&b.halfOpenInFlight, 0)
+		b.trip(gen)
 		return
 	}
 
 	if st == StateClosed {
 		fails := atomic.AddInt64(&b.failureCount, 1)
 		if fails >= b.failureThreshold {
-			b.trip()
+			b.trip(gen)
 		}
 	}
 }
 
-func (b *Breaker) trip() {
+func (b *Breaker) trip(expectedGen uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	if atomic.LoadUint64(&b.generation) != expectedGen {
+		return
+	}
 
 	now := time.Now().UnixNano()
 	atomic.StoreInt64(&b.openUntil, now+b.cooldown.Nanoseconds())
 	atomic.StoreInt64(&b.failureCount, 0)
 	atomic.StoreInt64(&b.successCount, 0)
+	atomic.StoreInt32(&b.halfOpenInFlight, 0)
+	atomic.AddUint64(&b.generation, 1)
 	atomic.StoreInt32(&b.state, int32(StateOpen))
 }
 
@@ -155,5 +188,7 @@ func (b *Breaker) Reset() {
 	atomic.StoreInt32(&b.state, int32(StateClosed))
 	atomic.StoreInt64(&b.failureCount, 0)
 	atomic.StoreInt64(&b.successCount, 0)
+	atomic.StoreInt32(&b.halfOpenInFlight, 0)
 	atomic.StoreInt64(&b.openUntil, 0)
+	atomic.AddUint64(&b.generation, 1)
 }

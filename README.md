@@ -218,34 +218,34 @@ http.ListenAndServe(":8080", handler)
 
 ### Gin
 ```go
-import "github.com/bshome19/rateshield/middleware"
+import rgin "github.com/bshome19/rateshield/middleware/gin"
 
 r := gin.Default()
-r.Use(middleware.GinSimple(limiter))
+r.Use(rgin.GinSimple(limiter))
 ```
 
 ### Fiber
 ```go
-import "github.com/bshome19/rateshield/middleware"
+import rfiber "github.com/bshome19/rateshield/middleware/fiber"
 
 app := fiber.New()
-app.Use(middleware.FiberSimple(limiter))
+app.Use(rfiber.FiberSimple(limiter))
 ```
 
 ### Echo
 ```go
-import "github.com/bshome19/rateshield/middleware"
+import recho "github.com/bshome19/rateshield/middleware/echo"
 
 e := echo.New()
-e.Use(middleware.EchoSimple(limiter))
+e.Use(recho.EchoSimple(limiter))
 ```
 
 ### Chi
 ```go
-import "github.com/bshome19/rateshield/middleware"
+import rchi "github.com/bshome19/rateshield/middleware/chi"
 
 r := chi.NewRouter()
-r.Use(middleware.ChiSimple(limiter))
+r.Use(rchi.ChiSimple(limiter))
 ```
 
 ---

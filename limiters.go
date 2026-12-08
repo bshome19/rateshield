@@ -34,9 +34,20 @@ type TokenBucket struct {
 	ttl      time.Duration
 }
 
+// validateAllowArgs enforces non-empty keys and positive request costs across all limiters.
+func validateAllowArgs(key string, n int64) error {
+	if key == "" {
+		return ErrInvalidKey
+	}
+	if n <= 0 {
+		return ErrInvalidCost
+	}
+	return nil
+}
+
 // NewTokenBucket creates a new TokenBucket rate limiter.
 func NewTokenBucket(cfg TokenBucketConfig) (*TokenBucket, error) {
-	if cfg.Rate <= 0 || cfg.Capacity <= 0 || cfg.Store == nil {
+	if cfg.Rate <= 0 || cfg.Capacity <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
 
@@ -74,8 +85,8 @@ func (tb *TokenBucket) AllowFast(ctx context.Context, key string) (Result, error
 
 // AllowNFast checks if n requests are allowed without heap allocations.
 func (tb *TokenBucket) AllowNFast(ctx context.Context, key string, n int64) (Result, error) {
-	if key == "" {
-		return Result{}, ErrInvalidKey
+	if err := validateAllowArgs(key, n); err != nil {
+		return Result{}, err
 	}
 
 	evalRes, err := tb.store.AllowTokenBucket(ctx, key, tb.rate, tb.capacity, n, tb.ttl)
@@ -134,7 +145,7 @@ type FixedWindow struct {
 
 // NewFixedWindow creates a new FixedWindow rate limiter.
 func NewFixedWindow(cfg FixedWindowConfig) (*FixedWindow, error) {
-	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.Store == nil {
+	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
 
@@ -172,8 +183,8 @@ func (fw *FixedWindow) AllowFast(ctx context.Context, key string) (Result, error
 
 // AllowNFast checks if n requests are allowed without heap allocations.
 func (fw *FixedWindow) AllowNFast(ctx context.Context, key string, n int64) (Result, error) {
-	if key == "" {
-		return Result{}, ErrInvalidKey
+	if err := validateAllowArgs(key, n); err != nil {
+		return Result{}, err
 	}
 
 	evalRes, err := fw.store.AllowFixedWindow(ctx, key, fw.limit, fw.window, n, fw.ttl)
@@ -232,7 +243,7 @@ type SlidingWindowCounter struct {
 
 // NewSlidingWindowCounter creates a new SlidingWindowCounter rate limiter.
 func NewSlidingWindowCounter(cfg SlidingWindowCounterConfig) (*SlidingWindowCounter, error) {
-	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.Store == nil {
+	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
 
@@ -270,8 +281,8 @@ func (swc *SlidingWindowCounter) AllowFast(ctx context.Context, key string) (Res
 
 // AllowNFast checks if n requests are allowed without heap allocations.
 func (swc *SlidingWindowCounter) AllowNFast(ctx context.Context, key string, n int64) (Result, error) {
-	if key == "" {
-		return Result{}, ErrInvalidKey
+	if err := validateAllowArgs(key, n); err != nil {
+		return Result{}, err
 	}
 
 	evalRes, err := swc.store.AllowSlidingWindowCounter(ctx, key, swc.limit, swc.window, n, swc.ttl)
@@ -330,7 +341,7 @@ type SlidingWindow struct {
 
 // NewSlidingWindow creates a new SlidingWindow rate limiter.
 func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
-	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.Store == nil {
+	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
 
@@ -368,8 +379,8 @@ func (sw *SlidingWindow) AllowFast(ctx context.Context, key string) (Result, err
 
 // AllowNFast checks if n requests are allowed without heap allocations.
 func (sw *SlidingWindow) AllowNFast(ctx context.Context, key string, n int64) (Result, error) {
-	if key == "" {
-		return Result{}, ErrInvalidKey
+	if err := validateAllowArgs(key, n); err != nil {
+		return Result{}, err
 	}
 
 	evalRes, err := sw.store.AllowSlidingWindowLog(ctx, key, sw.limit, sw.window, n, sw.ttl)

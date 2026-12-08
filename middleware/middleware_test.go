@@ -575,3 +575,35 @@ func TestDefaultErrorHandler(t *testing.T) {
 		t.Errorf("Retry-After should be 30, got %s", rr.Header().Get("Retry-After"))
 	}
 }
+
+func TestFormatRetryAfterSeconds_SubSecondCeiling(t *testing.T) {
+	cases := []struct {
+		dur  time.Duration
+		want int64
+	}{
+		{-time.Second, 0},
+		{0, 0},
+		{250 * time.Millisecond, 1},
+		{1000 * time.Millisecond, 1},
+		{1200 * time.Millisecond, 2},
+	}
+	for _, tc := range cases {
+		if got := FormatRetryAfterSeconds(tc.dur); got != tc.want {
+			t.Errorf("FormatRetryAfterSeconds(%v) = %d, want %d", tc.dur, got, tc.want)
+		}
+	}
+}
+
+func TestStdlib_NilLimiterNoop(t *testing.T) {
+	mw := Stdlib(Config{Limiter: nil})
+	called := false
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest("GET", "/", nil))
+	if !called || rr.Code != http.StatusOK {
+		t.Errorf("expected nil limiter to act as pass-through middleware")
+	}
+}

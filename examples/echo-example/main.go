@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/bshome19/rateshield/algorithms"
-	"github.com/bshome19/rateshield/middleware"
+	recho "github.com/bshome19/rateshield/middleware/echo"
 	"github.com/bshome19/rateshield/store"
 	"github.com/labstack/echo/v4"
 )
@@ -34,9 +34,9 @@ func main() {
 	e.HidePort = true
 
 	// Apply global rate limiting
-	e.Use(middleware.Echo(middleware.EchoConfig{
+	e.Use(recho.Echo(recho.EchoConfig{
 		Limiter:      limiter,
-		KeyExtractor: middleware.EchoKeyByIP(),
+		KeyExtractor: recho.EchoKeyByIP(),
 		Skipper: func(c echo.Context) bool {
 			return c.Path() == "/health"
 		},
@@ -63,9 +63,9 @@ func main() {
 	})
 
 	api := e.Group("/api")
-	api.Use(middleware.Echo(middleware.EchoConfig{
+	api.Use(recho.Echo(recho.EchoConfig{
 		Limiter:      apiLimiter,
-		KeyExtractor: middleware.EchoKeyByUserID("X-User-ID"),
+		KeyExtractor: recho.EchoKeyByUserID("X-User-ID"),
 	}))
 
 	api.GET("/profile", func(c echo.Context) error {

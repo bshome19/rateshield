@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -500,4 +501,30 @@ func TestMemory_AtomicAlgorithms(t *testing.T) {
 		t.Error("Expected swlExceed to be denied")
 	}
 	_ = now
+}
+
+func TestMemory_BoundedMaxEntries(t *testing.T) {
+	m := NewMemoryWithConfig(MemoryConfig{
+		CleanupInterval: time.Minute,
+		MaxEntries:      128, // 2 entries per shard across 64 shards
+	})
+	defer func() { _ = m.Close() }()
+
+	ctx := context.Background()
+	for i := 0; i < 500; i++ {
+		key := fmt.Sprintf("flood-ip-%d", i)
+		if _, err := m.AllowFixedWindow(ctx, key, 10, time.Minute, 1, time.Minute); err != nil {
+			t.Fatalf("AllowFixedWindow failed: %v", err)
+		}
+	}
+
+	totalStored := 0
+	for _, s := range m.shards {
+		s.mu.Lock()
+		totalStored += len(s.data)
+		s.mu.Unlock()
+	}
+	if totalStored > 128 {
+		t.Fatalf("expected bounded entries <= 128, got %d", totalStored)
+	}
 }

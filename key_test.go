@@ -207,3 +207,51 @@ func TestKeyByUserAndEndpoint(t *testing.T) {
 		t.Errorf("KeyByUserAndEndpoint() = %q, want %q", key, expected)
 	}
 }
+
+func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
+	// 1. Trusted CIDRs mode
+	ext, err := NewTrustedIPExtractor(TrustedIPConfig{
+		TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatalf("NewTrustedIPExtractor failed: %v", err)
+	}
+
+	// Spoofed XFF from untrusted direct client must be ignored
+	directSpoof := httptest.NewRequest("GET", "/", nil)
+	directSpoof.RemoteAddr = "203.0.113.50:4444"
+	directSpoof.Header.Set("X-Forwarded-For", "9.9.9.9, 8.8.8.8")
+	if got := ext(directSpoof); got != "203.0.113.50" {
+		t.Errorf("untrusted peer used spoofed XFF: got %q, want 203.0.113.50", got)
+	}
+
+	// Attacker spoofed prefix behind trusted Render/ALB proxy -> picks rightmost untrusted IP
+	proxied := httptest.NewRequest("GET", "/", nil)
+	proxied.RemoteAddr = "10.1.2.3:8080"
+	proxied.Header.Set("X-Forwarded-For", "9.9.9.9, 198.51.100.77, 10.0.0.5")
+	if got := ext(proxied); got != "198.51.100.77" {
+		t.Errorf("trusted peer did not strip rightmost trusted hops: got %q, want 198.51.100.77", got)
+	}
+
+	// Garbage XFF header falls back to RemoteAddr
+	garbage := httptest.NewRequest("GET", "/", nil)
+	garbage.RemoteAddr = "10.1.2.3:8080"
+	garbage.Header.Set("X-Forwarded-For", "not-an-ip")
+	if got := ext(garbage); got != "10.1.2.3" {
+		t.Errorf("invalid XFF should fallback to RemoteAddr, got %q", got)
+	}
+
+	// 2. TrustedHops=1 mode (single PaaS edge proxy)
+	hopsExt := KeyByTrustedHops(1)
+	edgeReq := httptest.NewRequest("GET", "/", nil)
+	edgeReq.RemoteAddr = "100.64.0.1:9000"
+	edgeReq.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.88")
+	if got := hopsExt(edgeReq); got != "198.51.100.88" {
+		t.Errorf("KeyByTrustedHops(1) picked wrong IP: got %q, want 198.51.100.88", got)
+	}
+
+	// 3. Invalid CIDR rejected
+	if _, err := NewTrustedIPExtractor(TrustedIPConfig{TrustedProxies: []string{"bad-cidr/99"}}); err == nil {
+		t.Errorf("expected error for invalid CIDR")
+	}
+}
