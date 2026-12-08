@@ -10,7 +10,7 @@ import (
 
 func TestSlidingWindowCounter(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	swc, err := NewSlidingWindowCounter(SlidingWindowCounterConfig{
 		Limit:  5,
@@ -61,7 +61,7 @@ func TestSlidingWindowCounter(t *testing.T) {
 
 func TestSlidingWindowCounter_InvalidConfig(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	_, err := NewSlidingWindowCounter(SlidingWindowCounterConfig{Limit: 0, Window: time.Minute, Store: memStore})
 	if err == nil {

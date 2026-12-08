@@ -32,7 +32,7 @@ func TestFallbackStore_PrimaryErrorFallback(t *testing.T) {
 	errCount := 0
 	primary := &errStore{}
 	secondary := NewMemory()
-	defer secondary.Close()
+	defer func() { _ = secondary.Close() }()
 
 	fb := NewFallback(FallbackConfig{
 		Primary:   primary,
@@ -87,7 +87,7 @@ func TestFallbackStore_CircuitBreakerTrips(t *testing.T) {
 	errCount := 0
 	primary := &errStore{}
 	secondary := NewMemory()
-	defer secondary.Close()
+	defer func() { _ = secondary.Close() }()
 
 	fb := NewFallback(FallbackConfig{
 		Primary:          primary,
@@ -98,7 +98,7 @@ func TestFallbackStore_CircuitBreakerTrips(t *testing.T) {
 			errCount++
 		},
 	})
-	defer fb.Close()
+	defer func() { _ = fb.Close() }()
 
 	ctx := context.Background()
 

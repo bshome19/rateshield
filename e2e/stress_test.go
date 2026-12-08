@@ -16,7 +16,7 @@ import (
 // TestE2E_HighConcurrencyStress tests 10,000 concurrent requests against TokenBucket.
 func TestE2E_HighConcurrencyStress(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	// Capacity 5000, 1000/sec refill rate
 	limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{

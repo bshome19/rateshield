@@ -25,7 +25,7 @@ func TestE2E_ChaosRedisOutageFailover(t *testing.T) {
 	}
 
 	secondaryStore := store.NewMemory()
-	defer secondaryStore.Close()
+	defer func() { _ = secondaryStore.Close() }()
 
 	var errorCallbackInvoked bool
 	fallbackStore := store.NewFallback(store.FallbackConfig{

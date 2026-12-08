@@ -11,7 +11,7 @@ import (
 
 func TestNewTokenBucket(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	tests := []struct {
 		name    string
@@ -77,7 +77,7 @@ func TestNewTokenBucket(t *testing.T) {
 
 func TestTokenBucket_Allow(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     10, // 10 tokens per second
@@ -120,7 +120,7 @@ func TestTokenBucket_Allow(t *testing.T) {
 
 func TestTokenBucket_AllowN(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     10,
@@ -170,7 +170,7 @@ func TestTokenBucket_AllowN(t *testing.T) {
 
 func TestTokenBucket_TokenRefill(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     100, // 100 tokens per second (1 token per 10ms)
@@ -210,7 +210,7 @@ func TestTokenBucket_TokenRefill(t *testing.T) {
 
 func TestTokenBucket_DifferentKeys(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     10,
@@ -240,7 +240,7 @@ func TestTokenBucket_DifferentKeys(t *testing.T) {
 
 func TestTokenBucket_Reset(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     10,
@@ -277,7 +277,7 @@ func TestTokenBucket_Reset(t *testing.T) {
 
 func TestTokenBucket_EmptyKey(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     10,
@@ -298,7 +298,7 @@ func TestTokenBucket_EmptyKey(t *testing.T) {
 
 func TestTokenBucket_Concurrent(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	capacity := int64(100)
 	limiter, err := NewTokenBucket(TokenBucketConfig{
@@ -360,7 +360,7 @@ func TestTokenBucket_Concurrent(t *testing.T) {
 
 func TestTokenBucket_Sequential(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	capacity := int64(10)
 	limiter, err := NewTokenBucket(TokenBucketConfig{

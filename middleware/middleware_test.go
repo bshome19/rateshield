@@ -30,7 +30,7 @@ func createTestLimiter(t *testing.T, capacity int64) (rateshield.Limiter, *store
 
 func TestStdlib_AllowedRequest(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 10)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -59,7 +59,7 @@ func TestStdlib_AllowedRequest(t *testing.T) {
 
 func TestStdlib_RateLimitHeaders(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 10)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -89,7 +89,7 @@ func TestStdlib_RateLimitHeaders(t *testing.T) {
 
 func TestStdlib_RateLimited(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 2)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -129,7 +129,7 @@ func TestStdlib_RateLimited(t *testing.T) {
 
 func TestStdlib_RateLimitedResponseBody(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 1)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -158,7 +158,7 @@ func TestStdlib_RateLimitedResponseBody(t *testing.T) {
 
 func TestStdlib_Skip(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 1)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -199,7 +199,7 @@ func TestStdlib_Skip(t *testing.T) {
 
 func TestStdlib_SkipMultiplePaths(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 1)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -230,7 +230,7 @@ func TestStdlib_SkipMultiplePaths(t *testing.T) {
 
 func TestStdlib_CustomKeyExtractor(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 2)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -270,7 +270,7 @@ func TestStdlib_CustomKeyExtractor(t *testing.T) {
 
 func TestStdlib_CustomErrorHandler(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 1)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -321,7 +321,7 @@ func TestStdlib_CustomErrorHandler(t *testing.T) {
 
 func TestStdlib_HeaderValues(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 5)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -374,7 +374,7 @@ func TestStdlib_HeaderValues(t *testing.T) {
 
 func TestStdlib_DecrementingRemaining(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 5)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -401,7 +401,7 @@ func TestStdlib_DecrementingRemaining(t *testing.T) {
 
 func TestStdlibSimple(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 5)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -427,7 +427,7 @@ func TestStdlibSimple(t *testing.T) {
 
 func TestStdlib_EmptyKey(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 1)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -455,7 +455,7 @@ func TestStdlib_EmptyKey(t *testing.T) {
 
 func TestStdlib_DefaultKeyExtractor(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 2)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -485,7 +485,7 @@ func TestStdlib_DefaultKeyExtractor(t *testing.T) {
 func TestStdlib_MethodsAndPaths(t *testing.T) {
 	// Use a large capacity so we don't hit the rate limit
 	limiter, memStore := createTestLimiter(t, 100)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -514,7 +514,7 @@ func TestStdlib_MethodsAndPaths(t *testing.T) {
 
 func TestConfig_Defaults(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 5)
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	// Empty config except limiter
 	cfg := Config{

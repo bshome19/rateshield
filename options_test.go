@@ -10,7 +10,7 @@ import (
 
 func TestOptions_Apply(t *testing.T) {
 	mem := store.NewMemory()
-	defer mem.Close()
+	defer func() { _ = mem.Close() }()
 
 	opts := DefaultOptions()
 	opts.Apply(
@@ -63,7 +63,7 @@ func TestNew_Algorithms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create TokenBucket: %v", err)
 	}
-	defer tb.Close()
+	defer func() { _ = tb.Close() }()
 
 	res, err := tb.Allow(ctx, "user1")
 	if err != nil || !res.Allowed {
@@ -79,7 +79,7 @@ func TestNew_Algorithms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create FixedWindow: %v", err)
 	}
-	defer fw.Close()
+	defer func() { _ = fw.Close() }()
 
 	res, err = fw.Allow(ctx, "user1")
 	if err != nil || !res.Allowed {
@@ -95,7 +95,7 @@ func TestNew_Algorithms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create SlidingWindowCounter: %v", err)
 	}
-	defer swc.Close()
+	defer func() { _ = swc.Close() }()
 
 	res, err = swc.Allow(ctx, "user1")
 	if err != nil || !res.Allowed {
@@ -111,7 +111,7 @@ func TestNew_Algorithms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create SlidingWindow: %v", err)
 	}
-	defer swl.Close()
+	defer func() { _ = swl.Close() }()
 
 	res, err = swl.Allow(ctx, "user1")
 	if err != nil || !res.Allowed {

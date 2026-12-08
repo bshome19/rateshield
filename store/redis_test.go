@@ -33,7 +33,7 @@ func createTestRedisStore(t *testing.T) (*Redis, *miniredis.Miniredis) {
 
 func TestRedisStore_BasicOperations(t *testing.T) {
 	s, mr := createTestRedisStore(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	defer mr.Close()
 
 	ctx := context.Background()
@@ -73,7 +73,7 @@ func TestRedisStore_BasicOperations(t *testing.T) {
 
 func TestRedisStore_AtomicAlgorithms(t *testing.T) {
 	s, mr := createTestRedisStore(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	defer mr.Close()
 
 	ctx := context.Background()

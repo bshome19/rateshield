@@ -14,7 +14,7 @@ import (
 
 func BenchmarkTokenBucket_Memory(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	tb, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     100000000,
@@ -38,7 +38,7 @@ func BenchmarkTokenBucket_Memory(b *testing.B) {
 
 func BenchmarkTokenBucket_Memory_ZeroAlloc(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	tb, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     100000000,
@@ -62,7 +62,7 @@ func BenchmarkTokenBucket_Memory_ZeroAlloc(b *testing.B) {
 
 func BenchmarkTokenBucket_Memory_MultiKey_ZeroAlloc(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	tb, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     100000000,
@@ -93,7 +93,7 @@ func BenchmarkTokenBucket_Memory_MultiKey_ZeroAlloc(b *testing.B) {
 
 func BenchmarkFixedWindow_Memory(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	fw, err := NewFixedWindow(FixedWindowConfig{
 		Limit:  100000000,
@@ -117,7 +117,7 @@ func BenchmarkFixedWindow_Memory(b *testing.B) {
 
 func BenchmarkFixedWindow_Memory_ZeroAlloc(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	fw, err := NewFixedWindow(FixedWindowConfig{
 		Limit:  100000000,
@@ -141,7 +141,7 @@ func BenchmarkFixedWindow_Memory_ZeroAlloc(b *testing.B) {
 
 func BenchmarkSlidingWindowCounter_Memory(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	swc, err := NewSlidingWindowCounter(SlidingWindowCounterConfig{
 		Limit:  100000000,
@@ -165,7 +165,7 @@ func BenchmarkSlidingWindowCounter_Memory(b *testing.B) {
 
 func BenchmarkSlidingWindowCounter_Memory_ZeroAlloc(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	swc, err := NewSlidingWindowCounter(SlidingWindowCounterConfig{
 		Limit:  100000000,
@@ -189,7 +189,7 @@ func BenchmarkSlidingWindowCounter_Memory_ZeroAlloc(b *testing.B) {
 
 func BenchmarkSlidingWindowLog_Memory(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	sw, err := NewSlidingWindow(SlidingWindowConfig{
 		Limit:  10000,
@@ -213,7 +213,7 @@ func BenchmarkSlidingWindowLog_Memory(b *testing.B) {
 
 func BenchmarkSlidingWindowLog_Memory_ZeroAlloc(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	sw, err := NewSlidingWindow(SlidingWindowConfig{
 		Limit:  10000,
@@ -237,7 +237,7 @@ func BenchmarkSlidingWindowLog_Memory_ZeroAlloc(b *testing.B) {
 
 func BenchmarkTokenBucket_Memory_MultiKey(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	tb, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     100000000,
@@ -268,7 +268,7 @@ func BenchmarkTokenBucket_Memory_MultiKey(b *testing.B) {
 
 func BenchmarkFixedWindow_Memory_MultiKey_ZeroAlloc(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	fw, err := NewFixedWindow(FixedWindowConfig{
 		Limit:  100000000,
@@ -299,7 +299,7 @@ func BenchmarkFixedWindow_Memory_MultiKey_ZeroAlloc(b *testing.B) {
 
 func BenchmarkSlidingWindowCounter_Memory_MultiKey_ZeroAlloc(b *testing.B) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	swc, err := NewSlidingWindowCounter(SlidingWindowCounterConfig{
 		Limit:  100000000,

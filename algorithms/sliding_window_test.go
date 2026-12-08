@@ -11,7 +11,7 @@ import (
 
 func TestNewSlidingWindow(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	tests := []struct {
 		name    string
@@ -68,7 +68,7 @@ func TestNewSlidingWindow(t *testing.T) {
 
 func TestSlidingWindow_Allow(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewSlidingWindow(SlidingWindowConfig{
 		Limit:  5,
@@ -108,7 +108,7 @@ func TestSlidingWindow_Allow(t *testing.T) {
 
 func TestSlidingWindow_WindowExpiry(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewSlidingWindow(SlidingWindowConfig{
 		Limit:  3,
@@ -145,7 +145,7 @@ func TestSlidingWindow_WindowExpiry(t *testing.T) {
 
 func TestSlidingWindow_AllowN(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewSlidingWindow(SlidingWindowConfig{
 		Limit:  10,
@@ -186,7 +186,7 @@ func TestSlidingWindow_AllowN(t *testing.T) {
 
 func TestSlidingWindow_DifferentKeys(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewSlidingWindow(SlidingWindowConfig{
 		Limit:  2,
@@ -216,7 +216,7 @@ func TestSlidingWindow_DifferentKeys(t *testing.T) {
 
 func TestSlidingWindow_Reset(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewSlidingWindow(SlidingWindowConfig{
 		Limit:  2,
@@ -253,7 +253,7 @@ func TestSlidingWindow_Reset(t *testing.T) {
 
 func TestSlidingWindow_Concurrent(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limit := int64(50)
 	limiter, err := NewSlidingWindow(SlidingWindowConfig{
@@ -303,7 +303,7 @@ func TestSlidingWindow_Concurrent(t *testing.T) {
 
 func TestSlidingWindow_Sequential(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limit := int64(10)
 	limiter, err := NewSlidingWindow(SlidingWindowConfig{

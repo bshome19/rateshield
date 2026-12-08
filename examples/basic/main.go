@@ -16,7 +16,7 @@ func main() {
 
 	// Create an in-memory store
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	// Create a token bucket limiter: 5 requests/second, burst of 10
 	limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{

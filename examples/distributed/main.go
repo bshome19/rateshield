@@ -55,7 +55,7 @@ func main() {
 		fmt.Println("   2. Docker:  docker run -d -p 6379:6379 redis:latest")
 		fmt.Println()
 
-		rdb.Close()
+		_ = rdb.Close()
 
 		memStore := store.NewMemory()
 		storeName = "In-Memory"
@@ -95,12 +95,12 @@ func main() {
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(fmt.Sprintf(`{"message": "Hello from rateshield!", "store": "%s"}`, storeName)))
+		_, _ = fmt.Fprintf(w, `{"message": "Hello from rateshield!", "store": "%s"}`, storeName)
 	})
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"status": "ok"}`))
+		_, _ = w.Write([]byte(`{"status": "ok"}`))
 	})
 
 	// Apply middleware

@@ -10,7 +10,7 @@ import (
 
 func TestNewFixedWindow(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	tests := []struct {
 		name    string
@@ -67,7 +67,7 @@ func TestNewFixedWindow(t *testing.T) {
 
 func TestFixedWindow_Allow(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewFixedWindow(FixedWindowConfig{
 		Limit:  5,
@@ -104,7 +104,7 @@ func TestFixedWindow_Allow(t *testing.T) {
 
 func TestFixedWindow_AllowN(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewFixedWindow(FixedWindowConfig{
 		Limit:  10,
@@ -139,7 +139,7 @@ func TestFixedWindow_AllowN(t *testing.T) {
 
 func TestFixedWindow_WindowReset(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	// Use a short window for testing
 	windowDuration := 100 * time.Millisecond
@@ -203,7 +203,7 @@ func TestFixedWindow_WindowReset(t *testing.T) {
 
 func TestFixedWindow_DifferentKeys(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewFixedWindow(FixedWindowConfig{
 		Limit:  2,
@@ -233,7 +233,7 @@ func TestFixedWindow_DifferentKeys(t *testing.T) {
 
 func TestFixedWindow_Reset(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewFixedWindow(FixedWindowConfig{
 		Limit:  2,
@@ -270,7 +270,7 @@ func TestFixedWindow_Reset(t *testing.T) {
 
 func TestFixedWindow_RetryAfter(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limiter, err := NewFixedWindow(FixedWindowConfig{
 		Limit:  1,
@@ -302,7 +302,7 @@ func TestFixedWindow_RetryAfter(t *testing.T) {
 
 func TestFixedWindow_Sequential(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	limit := int64(10)
 	limiter, err := NewFixedWindow(FixedWindowConfig{
@@ -337,7 +337,7 @@ func TestFixedWindow_Sequential(t *testing.T) {
 
 func TestFixedWindow_WindowNumber(t *testing.T) {
 	memStore := store.NewMemory()
-	defer memStore.Close()
+	defer func() { _ = memStore.Close() }()
 
 	windowDuration := 100 * time.Millisecond
 

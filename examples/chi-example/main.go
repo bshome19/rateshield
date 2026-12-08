@@ -45,7 +45,7 @@ func main() {
 	// Root endpoint
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"message": "Welcome to rateshield with Chi!",
 			"time":    time.Now().Format(time.RFC3339),
 		})
@@ -54,7 +54,7 @@ func main() {
 	// Health check (skipped by rate limiter)
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 
 	// API routes with stricter per-endpoint limiting
@@ -72,7 +72,7 @@ func main() {
 
 		r.Get("/users", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"users": []map[string]string{
 					{"id": "1", "name": "Alice"},
 					{"id": "2", "name": "Bob"},
@@ -84,7 +84,7 @@ func main() {
 		r.Get("/users/{userID}", func(w http.ResponseWriter, r *http.Request) {
 			userID := chi.URLParam(r, "userID")
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"id":    userID,
 				"name":  "User " + userID,
 				"email": "user" + userID + "@example.com",

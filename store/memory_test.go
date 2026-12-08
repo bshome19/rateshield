@@ -13,7 +13,7 @@ func TestNewMemory(t *testing.T) {
 	if m == nil {
 		t.Fatal("NewMemory returned nil")
 	}
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	if m.shards[0] == nil {
 		t.Error("shards not initialized")
@@ -25,7 +25,7 @@ func TestNewMemory(t *testing.T) {
 
 func TestMemory_GetNewKey(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 
@@ -50,7 +50,7 @@ func TestMemory_GetNewKey(t *testing.T) {
 
 func TestMemory_SetAndGet(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "test-key"
@@ -86,7 +86,7 @@ func TestMemory_SetAndGet(t *testing.T) {
 
 func TestMemory_SetCopiesData(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "test-key"
@@ -120,7 +120,7 @@ func TestMemory_SetCopiesData(t *testing.T) {
 
 func TestMemory_GetCopiesData(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "test-key"
@@ -151,7 +151,7 @@ func TestMemory_GetCopiesData(t *testing.T) {
 
 func TestMemory_Increment(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "test-key"
@@ -186,7 +186,7 @@ func TestMemory_Increment(t *testing.T) {
 
 func TestMemory_IncrementMultipleKeys(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 
@@ -208,7 +208,7 @@ func TestMemory_IncrementMultipleKeys(t *testing.T) {
 
 func TestMemory_Reset(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "test-key"
@@ -238,7 +238,7 @@ func TestMemory_Reset(t *testing.T) {
 
 func TestMemory_ResetNonExistent(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 
@@ -251,7 +251,7 @@ func TestMemory_ResetNonExistent(t *testing.T) {
 
 func TestMemory_TTLExpiry(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "test-key"
@@ -278,7 +278,7 @@ func TestMemory_TTLExpiry(t *testing.T) {
 
 func TestMemory_TTLRefresh(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "test-key"
@@ -309,7 +309,7 @@ func TestMemory_TTLRefresh(t *testing.T) {
 
 func TestMemory_ConcurrentIncrement(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "concurrent-key"
@@ -336,7 +336,7 @@ func TestMemory_ConcurrentIncrement(t *testing.T) {
 
 func TestMemory_ConcurrentReadWrite(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 
@@ -368,7 +368,7 @@ func TestMemory_ConcurrentReadWrite(t *testing.T) {
 
 func TestMemory_ConcurrentDifferentKeys(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 
@@ -430,7 +430,7 @@ func TestMemory_StateFields(t *testing.T) {
 
 func TestMemory_EmptyRequests(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	key := "test-key"
@@ -456,7 +456,7 @@ func TestMemory_EmptyRequests(t *testing.T) {
 
 func TestMemory_AtomicAlgorithms(t *testing.T) {
 	m := NewMemory()
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	ctx := context.Background()
 	now := time.Now()
