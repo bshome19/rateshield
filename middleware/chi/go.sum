@@ -1,2 +1,4 @@
+github.com/bshome19/rateshield v0.1.0 h1:mMHU12GaXa5HfJQQTRCs6LLilGlOCsCAv94XysdVeeY=
+github.com/bshome19/rateshield v0.1.0/go.mod h1:Ua9WUT2nUkYvAsx7P+QsuigfdOMsuQoaX4IzR8NjauY=
 github.com/go-chi/chi/v5 v5.5.0 h1:xdKQ1dJmVJsmgahrXSKhUx8NyVPzpwdlyrrQFpMPJgg=
 github.com/go-chi/chi/v5 v5.5.0/go.mod h1:d1IG7GtKPSjPyBP365PH8sAGVHk3qfB/IhjFNRH1wWM=

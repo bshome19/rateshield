@@ -3,7 +3,7 @@ module github.com/bshome19/rateshield/middleware/gin
 go 1.26.0
 
 require (
-	github.com/bshome19/rateshield v0.0.0
+	github.com/bshome19/rateshield v0.1.0
 	github.com/gin-gonic/gin v1.12.0
 )
 
@@ -38,5 +38,3 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.10 // indirect
 )
-
-replace github.com/bshome19/rateshield => ../..
