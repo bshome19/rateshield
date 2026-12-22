@@ -18,6 +18,12 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	// Get Redis URL from environment or use default
 	redisURL := os.Getenv("REDIS_URL")
 	if redisURL == "" {
@@ -68,7 +74,7 @@ func main() {
 		})
 		if err != nil {
 			_ = memStore.Close()
-			log.Fatalf("Failed to create limiter: %v", err)
+			return fmt.Errorf("failed to create limiter: %w", err)
 		}
 		defer func() { _ = memStore.Close() }()
 	} else {
@@ -81,7 +87,7 @@ func main() {
 		})
 		if err != nil {
 			_ = rdb.Close()
-			log.Fatalf("Failed to create Redis store: %v", err)
+			return fmt.Errorf("failed to create Redis store: %w", err)
 		}
 
 		limiter, err = algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
@@ -91,7 +97,7 @@ func main() {
 		})
 		if err != nil {
 			_ = redisStore.Close()
-			log.Fatalf("Failed to create limiter: %v", err)
+			return fmt.Errorf("failed to create limiter: %w", err)
 		}
 		defer func() { _ = redisStore.Close() }()
 	}
@@ -126,7 +132,7 @@ func main() {
 		fmt.Printf("⚠️  Port %s is in use, finding available port...\n", port)
 		listener, err = net.Listen("tcp", ":0") // :0 means any available port
 		if err != nil {
-			log.Fatalf("Failed to find available port: %v", err)
+			return fmt.Errorf("failed to find available port: %w", err)
 		}
 	}
 
@@ -150,6 +156,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err := srv.Serve(listener); err != nil {
-		log.Fatalf("Server failed: %v", err)
+		return fmt.Errorf("server failed: %w", err)
 	}
+	return nil
 }

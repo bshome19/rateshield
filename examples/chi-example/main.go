@@ -17,6 +17,12 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	// Create store
 	memStore := store.NewMemory()
 
@@ -28,7 +34,7 @@ func main() {
 	})
 	if err != nil {
 		_ = memStore.Close()
-		log.Fatalf("Failed to create limiter: %v", err)
+		return fmt.Errorf("failed to create limiter: %w", err)
 	}
 	defer func() { _ = memStore.Close() }()
 
@@ -60,17 +66,15 @@ func main() {
 	})
 
 	// API routes with stricter per-endpoint limiting
+	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+		Rate:     3,
+		Capacity: 6,
+		Store:    memStore,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create API limiter: %w", err)
+	}
 	r.Route("/api", func(r chi.Router) {
-		apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
-			Rate:     3,
-			Capacity: 6,
-			Store:    memStore,
-		})
-		if err != nil {
-			_ = memStore.Close()
-			log.Fatalf("Failed to create API limiter: %v", err)
-		}
-
 		r.Use(rchi.Chi(rchi.ChiConfig{
 			Limiter:      apiLimiter,
 			KeyExtractor: rateshield.KeyByIPAndEndpoint,
@@ -111,7 +115,7 @@ func main() {
 		fmt.Printf("⚠️  Port %s is in use, finding available port...\n", port)
 		listener, err = net.Listen("tcp", ":0")
 		if err != nil {
-			log.Fatalf("Failed to find available port: %v", err)
+			return fmt.Errorf("failed to find available port: %w", err)
 		}
 	}
 
@@ -134,6 +138,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err := srv.Serve(listener); err != nil {
-		log.Fatalf("Server failed: %v", err)
+		return fmt.Errorf("server failed: %w", err)
 	}
+	return nil
 }

@@ -14,6 +14,12 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	// Create store
 	memStore := store.NewMemory()
 
@@ -25,7 +31,7 @@ func main() {
 	})
 	if err != nil {
 		_ = memStore.Close()
-		log.Fatalf("Failed to create limiter: %v", err)
+		return fmt.Errorf("failed to create limiter: %w", err)
 	}
 	defer func() { _ = memStore.Close() }()
 
@@ -62,8 +68,7 @@ func main() {
 		Store:    memStore,
 	})
 	if err != nil {
-		_ = memStore.Close()
-		log.Fatalf("Failed to create API limiter: %v", err)
+		return fmt.Errorf("failed to create API limiter: %w", err)
 	}
 
 	api := app.Group("/api")
@@ -97,7 +102,7 @@ func main() {
 		fmt.Printf("⚠️  Port %s is in use, finding available port...\n", port)
 		listener, err = net.Listen("tcp", ":0")
 		if err != nil {
-			log.Fatalf("Failed to find available port: %v", err)
+			return fmt.Errorf("failed to find available port: %w", err)
 		}
 	}
 
@@ -115,6 +120,7 @@ func main() {
 
 	// Serve using the listener
 	if err := app.Listener(listener); err != nil {
-		log.Fatalf("Server failed: %v", err)
+		return fmt.Errorf("server failed: %w", err)
 	}
+	return nil
 }
