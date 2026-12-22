@@ -1,12 +1,21 @@
 .PHONY: test test-race bench bench-all lint vet build clean cover profile
 
-# Run all tests
-test:
-	go test ./...
+GO_MODULES   := . store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e examples
+TEST_MODULES := . store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e
 
-# Run all tests with race detector
+# Run all tests across all modules
+test:
+	@for mod in $(TEST_MODULES); do \
+		echo "==> go test $$mod"; \
+		(cd $$mod && go test -shuffle=on ./...) || exit 1; \
+	done
+
+# Run all tests with race detector and shuffle across all modules
 test-race:
-	go test -race -count=1 ./...
+	@for mod in $(TEST_MODULES); do \
+		echo "==> go test -race -shuffle=on $$mod"; \
+		(cd $$mod && go test -race -shuffle=on -count=1 ./...) || exit 1; \
+	done
 
 # Run benchmarks (algorithms only)
 bench:
@@ -16,19 +25,29 @@ bench:
 bench-all:
 	go test -bench=. -benchmem ./...
 
-# Run go vet
+# Run go vet across all modules
 vet:
-	go vet ./...
+	@for mod in $(GO_MODULES); do \
+		echo "==> go vet $$mod"; \
+		(cd $$mod && go vet ./...) || exit 1; \
+	done
 
-# Run linter (requires golangci-lint)
+# Run linter across all modules (requires golangci-lint)
 lint:
-	golangci-lint run ./...
+	@ROOT=$$(pwd); \
+	for mod in $(GO_MODULES); do \
+		echo "==> golangci-lint $$mod"; \
+		(cd $$mod && golangci-lint run --config="$$ROOT/.golangci.yml" ./...) || exit 1; \
+	done
 
-# Build all packages
+# Build all modules
 build:
-	go build ./...
+	@for mod in $(GO_MODULES); do \
+		echo "==> go build $$mod"; \
+		(cd $$mod && go build ./...) || exit 1; \
+	done
 
-# Generate coverage report
+# Generate coverage report for core module
 cover:
 	go test -coverprofile=coverage.out ./...
 	go tool cover -html=coverage.out -o coverage.html

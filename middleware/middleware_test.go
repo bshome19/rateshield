@@ -594,6 +594,23 @@ func TestFormatRetryAfterSeconds_SubSecondCeiling(t *testing.T) {
 	}
 }
 
+func TestFormatDeniedRetryAfterSeconds_ClampsZeroToOne(t *testing.T) {
+	cases := []struct {
+		dur  time.Duration
+		want int64
+	}{
+		{-time.Second, 1},
+		{0, 1},
+		{100 * time.Millisecond, 1},
+		{1200 * time.Millisecond, 2},
+	}
+	for _, tc := range cases {
+		if got := FormatDeniedRetryAfterSeconds(tc.dur); got != tc.want {
+			t.Errorf("FormatDeniedRetryAfterSeconds(%v) = %d, want %d", tc.dur, got, tc.want)
+		}
+	}
+}
+
 func TestStdlib_NilLimiterNoop(t *testing.T) {
 	mw := Stdlib(Config{Limiter: nil})
 	called := false

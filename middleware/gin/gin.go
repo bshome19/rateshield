@@ -53,7 +53,7 @@ func Gin(cfg GinConfig) gingonic.HandlerFunc {
 			return
 		}
 
-		result, err := cfg.Limiter.Allow(c.Request.Context(), key)
+		result, err := middleware.AllowRequest(c.Request.Context(), cfg.Limiter, key)
 		if err != nil {
 			if cfg.FailStrategy == rateshield.FailClosed {
 				c.AbortWithStatusJSON(http.StatusInternalServerError, gingonic.H{"error": "rate limit store error"})
@@ -63,10 +63,11 @@ func Gin(cfg GinConfig) gingonic.HandlerFunc {
 			return
 		}
 
-		middleware.SetRateLimitHeaders(c.Writer, result)
+		middleware.SetRateLimitHeadersValue(c.Writer, result)
 
 		if !result.Allowed {
-			cfg.ErrorHandler(c, result)
+			resCopy := result
+			cfg.ErrorHandler(c, &resCopy)
 			c.Abort()
 			return
 		}
@@ -76,7 +77,7 @@ func Gin(cfg GinConfig) gingonic.HandlerFunc {
 }
 
 func defaultGinErrorHandler(c *gingonic.Context, result *rateshield.Result) {
-	retryAfterSec := middleware.FormatRetryAfterSeconds(result.RetryAfter)
+	retryAfterSec := middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter)
 	c.Header("Retry-After", strconv.FormatInt(retryAfterSec, 10))
 	c.JSON(http.StatusTooManyRequests, gingonic.H{
 		"error":       "rate limit exceeded",

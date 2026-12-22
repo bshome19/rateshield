@@ -16,7 +16,7 @@ type EchoConfig struct {
 	Limiter rateshield.Limiter
 
 	// KeyExtractor extracts the rate limit key from the request.
-	// Defaults to using client IP if not provided.
+	// Defaults to rateshield.KeyByIP(c.Request()) (direct RemoteAddr) if not provided.
 	KeyExtractor func(c labstackecho.Context) string
 
 	// ErrorHandler is called when rate limit is exceeded.
@@ -39,7 +39,7 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = func(c labstackecho.Context) string {
-			return c.RealIP()
+			return rateshield.KeyByIP(c.Request())
 		}
 	}
 	if cfg.ErrorHandler == nil {
@@ -61,7 +61,7 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 				return next(c)
 			}
 
-			result, err := cfg.Limiter.Allow(c.Request().Context(), key)
+			result, err := middleware.AllowRequest(c.Request().Context(), cfg.Limiter, key)
 			if err != nil {
 				if cfg.FailStrategy == rateshield.FailClosed {
 					return c.String(http.StatusInternalServerError, "rate limit store error")
@@ -69,10 +69,11 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 				return next(c)
 			}
 
-			middleware.SetRateLimitHeaders(c.Response().Writer, result)
+			middleware.SetRateLimitHeadersValue(c.Response().Writer, result)
 
 			if !result.Allowed {
-				return cfg.ErrorHandler(c, result)
+				resCopy := result
+				return cfg.ErrorHandler(c, &resCopy)
 			}
 
 			return next(c)
@@ -81,7 +82,7 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 }
 
 func defaultEchoErrorHandler(c labstackecho.Context, result *rateshield.Result) error {
-	retryAfterSec := middleware.FormatRetryAfterSeconds(result.RetryAfter)
+	retryAfterSec := middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter)
 	c.Response().Header().Set("Retry-After", strconv.FormatInt(retryAfterSec, 10))
 	return c.JSON(http.StatusTooManyRequests, map[string]interface{}{
 		"error":       "rate limit exceeded",

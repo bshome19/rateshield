@@ -137,3 +137,35 @@ func TestBreaker_HalfOpenSingleProbeConcurrent(t *testing.T) {
 		t.Fatalf("expected strictly 1 in-flight probe in StateHalfOpen, got %d", admitted)
 	}
 }
+
+func TestBreaker_ReleaseProbe(t *testing.T) {
+	cb := New(Config{
+		FailureThreshold: 1,
+		SuccessThreshold: 1,
+		Cooldown:         15 * time.Millisecond,
+	})
+
+	cb.ReportFailure()
+	time.Sleep(25 * time.Millisecond)
+
+	if !cb.Allow() {
+		t.Fatal("expected first half-open probe to be admitted")
+	}
+	if cb.Allow() {
+		t.Fatal("expected concurrent half-open probe to be blocked while in flight")
+	}
+
+	// Simulate aborted probe (e.g., context.Canceled): must release probe slot without tripping.
+	cb.ReleaseProbe()
+	if cb.State() != StateHalfOpen {
+		t.Fatalf("expected state to remain HALF_OPEN after ReleaseProbe, got %v", cb.State())
+	}
+	if !cb.Allow() {
+		t.Fatal("expected next half-open probe to be admitted after ReleaseProbe")
+	}
+
+	cb.ReportSuccess()
+	if cb.State() != StateClosed {
+		t.Fatalf("expected state CLOSED after successful retry probe, got %v", cb.State())
+	}
+}

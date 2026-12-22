@@ -27,6 +27,7 @@ type State struct {
 // EvalResult represents the outcome of an atomic rate limit store evaluation.
 type EvalResult struct {
 	Allowed    bool
+	Limit      int64 // Optional effective limit enforced by the store (e.g., scaled failover limit); 0 uses caller's configured limit.
 	Remaining  int64
 	ResetAt    time.Time
 	RetryAfter time.Duration

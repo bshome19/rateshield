@@ -6,8 +6,45 @@ run:
 linters:
   default: none
   enable:
+    - bodyclose
     - errcheck
+    - errorlint
+    - gocritic
+    - gosec
     - govet
     - ineffassign
+    - nilerr
+    - noctx
+    - prealloc
+    - revive
     - staticcheck
     - unused
+  settings:
+    gocritic:
+      disabled-checks:
+        - hugeParam # Preserve value-config struct ergonomics (e.g., New(Config{...})).
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: error-return
+        - name: error-strings
+        - name: indent-error-flow
+        - name: receiver-naming
+        - name: unreachable-code
+        - name: unused-parameter
+          disabled: true
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - gocritic
+      - path: examples/
+        linters:
+          - gosec
+          - noctx
+      - path: middleware/
+        text: "stutters"
+        linters:
+          - revive

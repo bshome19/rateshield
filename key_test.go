@@ -2,11 +2,12 @@ package rateshield
 
 import (
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 )
 
 func TestKeyByIP(t *testing.T) {
-	tests := []struct {
+	for _, tt := range []struct {
 		name          string
 		remoteAddr    string
 		xForwardedFor string
@@ -24,38 +25,36 @@ func TestKeyByIP(t *testing.T) {
 			expectedKey: "192.168.1.1",
 		},
 		{
-			name:          "x-forwarded-for single",
+			name:          "ignores spoofed x-forwarded-for by default",
 			remoteAddr:    "10.0.0.1:12345",
 			xForwardedFor: "203.0.113.195",
-			expectedKey:   "203.0.113.195",
+			expectedKey:   "10.0.0.1",
 		},
 		{
-			name:          "x-forwarded-for multiple",
+			name:          "ignores multiple spoofed x-forwarded-for by default",
 			remoteAddr:    "10.0.0.1:12345",
 			xForwardedFor: "203.0.113.195, 70.41.3.18, 150.172.238.178",
-			expectedKey:   "203.0.113.195",
+			expectedKey:   "10.0.0.1",
 		},
 		{
-			name:        "x-real-ip",
+			name:        "ignores spoofed x-real-ip by default",
 			remoteAddr:  "10.0.0.1:12345",
 			xRealIP:     "203.0.113.195",
-			expectedKey: "203.0.113.195",
+			expectedKey: "10.0.0.1",
 		},
 		{
-			name:          "x-forwarded-for takes precedence",
+			name:          "ignores both forwarding headers by default",
 			remoteAddr:    "10.0.0.1:12345",
 			xForwardedFor: "1.1.1.1",
 			xRealIP:       "2.2.2.2",
-			expectedKey:   "1.1.1.1",
+			expectedKey:   "10.0.0.1",
 		},
 		{
 			name:        "ipv6 address",
 			remoteAddr:  "[::1]:12345",
 			expectedKey: "::1",
 		},
-	}
-
-	for _, tt := range tests {
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest("GET", "/", nil)
 			req.RemoteAddr = tt.remoteAddr
@@ -254,4 +253,94 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 	if _, err := NewTrustedIPExtractor(TrustedIPConfig{TrustedProxies: []string{"bad-cidr/99"}}); err == nil {
 		t.Errorf("expected error for invalid CIDR")
 	}
+
+	// 4. Pre-parsed TrustedProxyPrefixes + IPv6 /64 prefix masking
+	v6Ext, err := NewTrustedIPExtractor(TrustedIPConfig{
+		TrustedProxyPrefixes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		IPv6PrefixBits:       64,
+	})
+	if err != nil {
+		t.Fatalf("NewTrustedIPExtractor IPv6 failed: %v", err)
+	}
+	v6Req := httptest.NewRequest("GET", "/", nil)
+	v6Req.RemoteAddr = "10.0.0.5:8080"
+	v6Req.Header.Set("X-Forwarded-For", "2001:db8:abcd:1234:5678::99")
+	if got := v6Ext(v6Req); got != "2001:db8:abcd:1234::/64" {
+		t.Errorf("expected IPv6 /64 prefix, got %q", got)
+	}
+
+	// IPv4 remains unmasked when IPv6PrefixBits is set
+	v4Req := httptest.NewRequest("GET", "/", nil)
+	v4Req.RemoteAddr = "10.0.0.5:8080"
+	v4Req.Header.Set("X-Forwarded-For", "198.51.100.42")
+	if got := v6Ext(v4Req); got != "198.51.100.42" {
+		t.Errorf("expected unmasked IPv4, got %q", got)
+	}
+
+	// KeyByIPv6Prefix helper
+	masked := KeyByIPv6Prefix(64, KeyByIP)
+	directV6 := httptest.NewRequest("GET", "/", nil)
+	directV6.RemoteAddr = "[2001:db8:1111:2222::abcd]:9000"
+	if got := masked(directV6); got != "2001:db8:1111:2222::/64" {
+		t.Errorf("KeyByIPv6Prefix(64) got %q, want 2001:db8:1111:2222::/64", got)
+	}
+
+	// Invalid IPv6PrefixBits rejected
+	if _, err := NewTrustedIPExtractor(TrustedIPConfig{IPv6PrefixBits: 129}); err == nil {
+		t.Errorf("expected error for IPv6PrefixBits > 128")
+	}
+
+	// IPv4-mapped IPv6 address must unmap before masking (must NOT collapse into ::/64)
+	mappedReq := httptest.NewRequest("GET", "/", nil)
+	mappedReq.RemoteAddr = "10.0.0.5:8080"
+	mappedReq.Header.Set("X-Forwarded-For", "::ffff:192.0.2.1")
+	if got := v6Ext(mappedReq); got != "192.0.2.1" {
+		t.Errorf("expected IPv4-mapped IPv6 to unmap to 192.0.2.1, got %q", got)
+	}
+	if got := MaskIPv6("::ffff:192.0.2.1", 64); got != "192.0.2.1" {
+		t.Errorf("MaskIPv6(::ffff:192.0.2.1, 64) got %q, want 192.0.2.1", got)
+	}
+
+	// Multiple X-Forwarded-For header lines joined safely (multi-header smuggling resistance)
+	multiHdr := httptest.NewRequest("GET", "/", nil)
+	multiHdr.RemoteAddr = "10.0.0.5:8080"
+	multiHdr.Header.Add("X-Forwarded-For", "9.9.9.9")
+	multiHdr.Header.Add("X-Forwarded-For", "198.51.100.77, 10.0.0.9")
+	if got := ext(multiHdr); got != "198.51.100.77" {
+		t.Errorf("multi-header XFF got %q, want 198.51.100.77", got)
+	}
+}
+
+func FuzzKeyExtractor(f *testing.F) {
+	f.Add("192.168.1.1:8080", "203.0.113.1, 10.0.0.2", "198.51.100.1", 64)
+	f.Add("[2001:db8:abcd:1234::1]:443", "not-an-ip, ::ffff:10.0.0.1", "", 64)
+	f.Add("::ffff:1.2.3.4", "192.0.2.1, ::ffff:1.2.3.4", "tenant:{42}", 64)
+	f.Add("}/{", "{bad}", "", 0)
+	f.Add("", "", "", 0)
+	f.Add("invalid", ",,,", "2001:db8::1", 128)
+
+	cidrExt, err := NewTrustedIPExtractor(TrustedIPConfig{
+		TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1"},
+		IPv6PrefixBits: 64,
+	})
+	if err != nil {
+		f.Fatal(err)
+	}
+	hopsExt := KeyByTrustedHops(1)
+
+	f.Fuzz(func(t *testing.T, remoteAddr, xff, xri string, prefixBits int) {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = remoteAddr
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		if xri != "" {
+			req.Header.Set("X-Real-IP", xri)
+		}
+		_ = KeyByIP(req)
+		_ = KeyByRealIP(req)
+		_ = cidrExt(req)
+		_ = hopsExt(req)
+		_ = MaskIPv6(remoteAddr, prefixBits)
+	})
 }

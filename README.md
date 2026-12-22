@@ -12,16 +12,13 @@ A high-performance, distributed, zero-allocation rate limiting library for Go.
 ## 🚀 Features
 
 - ⚡ **Ultra-Fast & Zero-Allocation** — Sub-40ns execution time and `0 B/op` allocations for Token Bucket, Fixed Window, and Sliding Window Counter.
-- 🔒 **Sharded Mutex Memory Engine** — 64-shard FNV-1a hash-partitioned in-memory store eliminates lock contention across CPU cores.
-- 🔴 **Atomic Distributed Redis** — Single RTT atomic Lua script execution prevents race conditions across distributed cluster nodes.
-- 🛡️ **Multi-Tier Resilient Failover** — Automatic fallback from Primary (e.g. Redis) to Secondary (e.g. In-Memory) when Redis connection times out or fails.
-- 🎯 **Multiple Rate Limiting Algorithms**:
-  - **Token Bucket** — Burst handling & smooth refill rate.
-  - **Sliding Window Counter** — $O(1)$ memory complexity, Cloudflare-standard weighted window estimation.
-  - **Fixed Window Counter** — Simple, fast window-based limiting.
-  - **Sliding Window Log** — Exact request timestamp log.
-- 🔌 **First-Class HTTP Middleware** — Out-of-the-box support for `net/http`, **Gin**, **Fiber**, **Echo**, and **Chi**.
-- 📊 **Modern IETF RateLimit Headers** — Supports both standard legacy `X-RateLimit-*` and modern IETF draft `RateLimit-*` headers.
+- 🪶 **Zero-Dependency Core Module** — The root module (`github.com/bshome19/rateshield`) uses Go stdlib only; Redis and framework middlewares ship as independent sub-modules.
+- 🔒 **Sharded Mutex Memory Engine** — 64-shard FNV-1a hash-partitioned in-memory store with cache-line padding and bounded `MaxEntries` $O(1)$ approximate eviction.
+- 🔴 **Cluster-Safe Atomic Redis** — Single-RTT Lua scripts using `{hash_tag}` keys (zero `CROSSSLOT` errors) and authoritative Redis `TIME` (zero clock skew).
+- 🛡️ **Multi-Tier Resilient Failover** — Circuit-breaker-backed fallback from Primary (e.g. Redis) to Secondary (e.g. In-Memory) with `FallbackScaleFactor` to prevent limit amplification and client-cancellation safety (`context.Canceled` never trips the breaker).
+- 🎯 **Multiple Rate Limiting Algorithms** — Token Bucket, Sliding Window Counter, Fixed Window Counter, and Sliding Window Log, with weighted cost (`AllowN`) and dynamic per-key/per-tenant quotas (`PolicyResolver`).
+- 🔌 **First-Class HTTP Middleware** — Adapters for `net/http`, **Gin**, **Fiber**, **Echo**, and **Chi**.
+- 📊 **Observability Hooks & IETF Headers** — Zero-overhead `Hooks` interface (`OnAllow`, `OnDeny`, `OnError`, `OnFallback`) plus legacy `X-RateLimit-*` and modern IETF `RateLimit-*` headers.
 
 ---
 
@@ -45,7 +42,14 @@ Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -bench=. -benchmem 
 | **Fixed Window** | **~339 ns/op** | **64 B/op** | **1 alloc/op** | $O(1)$ |
 | **Sliding Window Counter** | **~420 ns/op** | **64 B/op** | **1 alloc/op** | $O(1)$ |
 
-> **Note:** Benchmark numbers vary by ±20% across runs depending on system load and thermal conditions. Multi-key sharded benchmarks show best-case throughput where requests distribute across independent lock domains.
+> **Note:** Intel table numbers vary by ±20% across runs depending on system load and thermal conditions. Multi-key sharded benchmarks show best-case throughput where requests distribute across independent lock domains. Do not compare numbers directly across different CPUs/architectures — run `benchstat` on identical hardware.
+
+### Parallel Zipf-Skewed & Multi-Key Sample (Apple M5, `go test -run='^$' -bench=ZeroAlloc -benchmem ./algorithms`)
+| Benchmark | Execution Speed | Memory (B/op) | Allocations |
+| :--- | :---: | :---: | :---: |
+| **Token Bucket (Multi-Key Sharded)** | **~60.3 ns/op** | **0 B/op** | **0 allocs/op** |
+| **Token Bucket (Zipf Hot/Cold Skew)** | **~100.5 ns/op** | **0 B/op** | **0 allocs/op** |
+| **Sliding Window Counter (Zipf Hot/Cold Skew)** | **~97.7 ns/op** | **0 B/op** | **0 allocs/op** |
 
 ---
 
@@ -66,7 +70,7 @@ Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -bench=. -benchmem 
                                   │
                                   ▼
  ┌──────────────────────────────────────────────────────────────────┐
- │                        rateshield.Limiter                            │
+ │                        rateshield.Limiter                        │
  └────────────────────────────────┬─────────────────────────────────┘
                                   │
          ┌────────────────────────┼────────────────────────┐
@@ -88,11 +92,23 @@ Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -bench=. -benchmem 
 
 ## 📦 Installation
 
+Install only the zero-dependency core module:
+
 ```bash
 go get github.com/bshome19/rateshield
 ```
 
-**Requirements:** Go 1.24 or higher.
+Install optional sub-modules as needed:
+
+```bash
+go get github.com/bshome19/rateshield/store/redis
+go get github.com/bshome19/rateshield/middleware/gin
+go get github.com/bshome19/rateshield/middleware/fiber
+go get github.com/bshome19/rateshield/middleware/echo
+go get github.com/bshome19/rateshield/middleware/chi
+```
+
+**Requirements:** Core module (`github.com/bshome19/rateshield`) requires **Go 1.24+**. Optional `store/redis` sub-module requires **Go 1.26+** (per `go-redis/v9`).
 
 ---
 
@@ -107,7 +123,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/bshome19/rateshield"
 )
@@ -122,6 +137,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer limiter.Close()
 
 	ctx := context.Background()
 	res, err := limiter.Allow(ctx, "user:123")
@@ -145,34 +161,36 @@ func main() {
 package main
 
 import (
-	"context"
+	"log"
 	"time"
 
 	"github.com/bshome19/rateshield"
-	"github.com/bshome19/rateshield/store"
+	rstore "github.com/bshome19/rateshield/store/redis"
 	"github.com/redis/go-redis/v9"
 )
 
 func main() {
 	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
 
-	redisStore, err := store.NewRedis(store.RedisConfig{
-		Client: rdb,
+	redisStore, err := rstore.New(rstore.Config{
+		Client: rdb, // accepts *redis.Client, *redis.ClusterClient, or *redis.Ring
 		Prefix: "api:rateshield:",
 	})
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
 
-	// Sliding Window Counter limiter backed by Redis
-	limiter, _ := rateshield.New(
+	// Sliding Window Counter limiter backed by Redis Cluster-safe Lua scripts
+	limiter, err := rateshield.New(
 		rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
 		rateshield.WithLimit(100),
 		rateshield.WithWindow(time.Minute),
 		rateshield.WithStore(redisStore),
 	)
-
-	_ = limiter
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer limiter.Close()
 }
 ```
 
@@ -180,23 +198,51 @@ func main() {
 
 ### 3. Multi-Tier Resilient Storage Fallback
 
-Automatically falls back to local in-memory rate limiting if Redis connection drops or times out:
+Automatically falls back to bounded local in-memory rate limiting if Redis fails, using a circuit breaker and optional `FallbackScaleFactor` (e.g., `1.0 / replicas`) to prevent per-node limit amplification:
 
 ```go
-primaryRedis, _ := store.NewRedis(store.RedisConfig{Client: redisClient})
-secondaryMem := store.NewMemory()
+primaryRedis, _ := rstore.New(rstore.Config{Client: redisClient})
+secondaryMem := store.NewMemoryWithConfig(store.MemoryConfig{
+	MaxEntries: 100_000, // bounded memory to protect against key-cardinality DoS
+})
+
+hooks := rateshield.HookFuncs{
+	OnAllowFunc:    func(key string, res rateshield.Result) {},
+	OnDenyFunc:     func(key string, res rateshield.Result) {},
+	OnErrorFunc:    func(key string, err error) { log.Printf("store error for %s: %v", key, err) },
+	OnFallbackFunc: func(key string, err error) { log.Printf("fallback for %s: %v", key, err) },
+}
 
 resilientStore := store.NewFallback(store.FallbackConfig{
-	Primary:   primaryRedis,
-	Secondary: secondaryMem,
-	OnPrimaryError: func(err error) {
-		log.Printf("⚠️ Redis error, falling back to local memory: %v", err)
-	},
+	Primary:             primaryRedis,
+	Secondary:           secondaryMem,
+	FallbackScaleFactor: 0.25, // e.g., 4 API replicas
+	OnFallback:          hooks.OnFallback,
 })
 
 limiter, _ := rateshield.New(
 	rateshield.WithAlgorithm(rateshield.TokenBucketAlgorithm),
 	rateshield.WithStore(resilientStore),
+	rateshield.WithHooks(hooks),
+)
+defer limiter.Close()
+```
+
+---
+
+### 4. Dynamic Per-Key / Per-Tenant Quotas
+
+```go
+limiter, _ := rateshield.New(
+	rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
+	rateshield.WithLimit(100), // default (free tier)
+	rateshield.WithWindow(time.Minute),
+	rateshield.WithPolicyResolver(func(key string) (rateshield.Policy, bool) {
+		if strings.HasPrefix(key, "pro:") {
+			return rateshield.Policy{Limit: 5000, Window: time.Minute}, true
+		}
+		return rateshield.Policy{}, false
+	}),
 )
 ```
 
@@ -206,10 +252,18 @@ limiter, _ := rateshield.New(
 
 ### Standard `net/http`
 ```go
+import (
+	"net/http"
+	"time"
+
+	"github.com/bshome19/rateshield"
+	"github.com/bshome19/rateshield/middleware"
+)
+
 limiter, _ := rateshield.New(
-    rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
-    rateshield.WithLimit(100),
-    rateshield.WithWindow(time.Minute),
+	rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
+	rateshield.WithLimit(100),
+	rateshield.WithWindow(time.Minute),
 )
 
 handler := middleware.StdlibSimple(limiter)(mux)
@@ -252,17 +306,19 @@ r.Use(rchi.ChiSimple(limiter))
 
 ## 🔑 Key Extractors & Security
 
-`rateshield` provides flexible key extraction helpers out of the box:
+> ⚠️ **Breaking Migration Warning (`KeyByIP` Default):** `KeyByIP` now reads **only** `r.RemoteAddr` and ignores `X-Forwarded-For` / `X-Real-IP` by default (Echo's default likewise uses `rateshield.KeyByIP(c.Request())`). If your service runs behind **Nginx, AWS ALB, Cloudflare, or Render** and uses `*Simple` defaults, **all users will collapse into the reverse-proxy IP bucket and hit 429s** until you explicitly configure `NewTrustedIPExtractor` or `KeyByTrustedHops`. In **Fiber**, `c.IP()` reads `RemoteAddr` unless `ProxyHeader` is set — if you enable `ProxyHeader`, also configure `EnableTrustedProxyCheck: true` and `TrustedProxies` in `fiber.Config` to avoid header spoofing.
 
 | Key Extractor | Description | Recommended Use Case |
 | :--- | :--- | :--- |
-| `KeyByIP` | Inspects `X-Forwarded-For`, `X-Real-IP`, then `RemoteAddr` | **Behind trusted proxy** (Nginx, Cloudflare, AWS ALB) |
-| `KeyByRealIP` | Reads **only** `RemoteAddr` (TCP socket connection IP) | **Direct internet exposure** (prevents `X-Forwarded-For` IP spoofing) |
+| `KeyByIP` / `KeyByRealIP` | Reads **only** `RemoteAddr` (port stripped) | **Safe default** for direct internet exposure |
+| `NewTrustedIPExtractor(cfg)` | Trusts `X-Forwarded-For` / `X-Real-IP` **only** when `RemoteAddr` matches `TrustedProxies` / `TrustedProxyPrefixes`, walking right-to-left; supports `IPv6PrefixBits: 64` | **Behind reverse proxy** (Nginx, ALB, Envoy, Cloudflare) |
+| `KeyByTrustedHops(hops)` | Picks the IP `hops` positions from the right of `X-Forwarded-For` | Managed edge proxies with dynamic IPs |
+| `KeyByIPv6Prefix(64, base)` | Masks extracted IPv6 addresses to `/64` (leaves IPv4 untouched) | Defending against IPv6 subnet rotation |
 | `KeyByHeader(name)` | Rate limits by HTTP header value (e.g., `X-API-Key`) | API keys, Bearer tokens |
-| `KeyByUserID(header)`| Uses User ID header with fallback to IP | Authenticated user sessions |
+| `KeyByUserID(header)` | Uses User ID header with fallback to `KeyByIP` | Authenticated user sessions |
 | `KeyByEndpoint` | Rate limits by `METHOD:Path` | Endpoint-level global rate limits |
 
-> 🔒 **Security Tip:** If your Go service is exposed directly to the internet without a reverse proxy, use `KeyByRealIP` to prevent malicious clients from forging `X-Forwarded-For` headers.
+> 🔒 **Security Tip — `FailOpen` vs. `FailClosed`:** `FailOpen` prioritizes general API availability when the storage backend is unreachable. For **auth, login, OTP, password reset, and payment endpoints**, explicitly configure `FailClosed` on the middleware config to prevent brute-force bypasses during outages.
 
 ---
 
@@ -287,8 +343,11 @@ r.Use(rchi.ChiSimple(limiter))
 | `WithLimit(limit)` | Maximum requests per window | `100` |
 | `WithWindow(win)` | Window duration | `1 * time.Minute` |
 | `WithStore(store)` | Storage backend | `store.NewMemory()` |
-| `WithFailStrategy(strategy)`| Behavior on store error (`FailOpen` / `FailClosed`) | `FailOpen` |
-| `WithKeyExtractor(fn)` | Custom HTTP key extractor | `KeyByIP` |
+| `WithTTL(ttl)` | State retention duration | `1 * time.Hour` |
+| `WithFailStrategy(strategy)` | Middleware-layer error behavior stored on `Options` (`FailOpen` / `FailClosed`); not consumed by `New()` | `FailOpen` |
+| `WithKeyExtractor(fn)` | Middleware-layer HTTP key extractor stored on `Options`; not consumed by `New()` | `KeyByIP` |
+| `WithHooks(hooks)` | Lifecycle observability callbacks | `nil` |
+| `WithPolicyResolver(fn)` | Dynamic per-key / per-tenant quota resolver | `nil` |
 
 ---
 

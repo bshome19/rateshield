@@ -10,9 +10,11 @@
 
 # Output of go coverage
 *.out
+coverage.*
 
 # Profiling data
 *.pprof
+*.prof
 
 # Go workspace
 go.work

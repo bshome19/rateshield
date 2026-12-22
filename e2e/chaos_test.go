@@ -8,6 +8,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/bshome19/rateshield/algorithms"
 	"github.com/bshome19/rateshield/store"
+	rstore "github.com/bshome19/rateshield/store/redis"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -19,7 +20,7 @@ func TestE2E_ChaosRedisOutageFailover(t *testing.T) {
 	}
 
 	rClient := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	primaryStore, err := store.NewRedis(store.RedisConfig{Client: rClient})
+	primaryStore, err := rstore.New(rstore.Config{Client: rClient})
 	if err != nil {
 		t.Fatalf("failed to create redis store: %v", err)
 	}

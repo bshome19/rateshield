@@ -2,26 +2,54 @@ package store
 
 import (
 	"context"
+	"errors"
+	"math"
 	"time"
 
 	"github.com/bshome19/rateshield/internal/circuit"
 )
 
+// ErrCircuitOpen is passed to OnFallback when traffic is diverted to the secondary
+// store because the primary circuit breaker is open.
+var ErrCircuitOpen = errors.New("circuit breaker open")
+
 // FallbackStore wraps a primary store (e.g. Redis) and a secondary store (e.g. In-Memory).
-// If the primary store encounters errors or goes down, an internal atomic circuit breaker
+// If the primary store encounters backend errors or goes down, an internal atomic circuit breaker
 // trips and immediately diverts traffic to the secondary store without blocking on timeouts.
 type FallbackStore struct {
 	primary        Store
 	secondary      Store
 	onPrimaryError func(err error)
+	onFallback     func(key string, err error)
+	ignoreError    func(err error) bool
+	scaleFactor    float64
 	breaker        *circuit.Breaker
 }
 
 // FallbackConfig holds configuration for FallbackStore.
 type FallbackConfig struct {
-	Primary        Store
-	Secondary      Store
+	Primary   Store
+	Secondary Store
+
+	// OnPrimaryError is invoked when the primary store returns a non-ignored error.
 	OnPrimaryError func(err error)
+
+	// OnFallback is invoked whenever a request is served by the secondary store
+	// (either due to a primary error or an open circuit breaker).
+	OnFallback func(key string, err error)
+
+	// IgnoreError optionally classifies errors that must NOT trip the circuit breaker
+	// or divert traffic to the secondary store. context.Canceled is always ignored.
+	// context.DeadlineExceeded still trips the breaker unless ignored here (callers passing
+	// an already-expired context return early before hitting the breaker).
+	IgnoreError func(err error) bool
+
+	// FallbackScaleFactor optionally scales down Rate, Capacity, and Limit when serving
+	// from the secondary store to avoid per-node limit amplification across N replicas
+	// (e.g. 0.25 for a 4-node cluster). Invalid values (<= 0, > 1, NaN, Inf) default to 1.0.
+	// Scaled Capacity/Limit values are clamped to at least 1 so failover never blocks all traffic,
+	// and EvalResult.Limit reports the scaled value so HTTP headers match enforcement.
+	FallbackScaleFactor float64
 
 	// FailureThreshold is the consecutive error count to trip the circuit (default: 5).
 	FailureThreshold int64
@@ -40,6 +68,11 @@ func NewFallback(cfg FallbackConfig) *FallbackStore {
 		sec = NewMemory()
 	}
 
+	scale := cfg.FallbackScaleFactor
+	if scale <= 0 || scale > 1 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		scale = 1.0
+	}
+
 	cb := circuit.New(circuit.Config{
 		FailureThreshold: cfg.FailureThreshold,
 		SuccessThreshold: cfg.SuccessThreshold,
@@ -50,6 +83,9 @@ func NewFallback(cfg FallbackConfig) *FallbackStore {
 		primary:        cfg.Primary,
 		secondary:      sec,
 		onPrimaryError: cfg.OnPrimaryError,
+		onFallback:     cfg.OnFallback,
+		ignoreError:    cfg.IgnoreError,
+		scaleFactor:    scale,
 		breaker:        cb,
 	}
 }
@@ -59,21 +95,96 @@ func (fs *FallbackStore) Breaker() *circuit.Breaker {
 	return fs.breaker
 }
 
+func (fs *FallbackStore) shouldIgnoreError(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return fs.ignoreError != nil && fs.ignoreError(err)
+}
+
 func (fs *FallbackStore) handlePrimaryError(err error) {
 	if err != nil && fs.onPrimaryError != nil {
 		fs.onPrimaryError(err)
 	}
 }
 
+func (fs *FallbackStore) handleFallback(key string, err error) {
+	if fs.onFallback != nil {
+		fs.onFallback(key, err)
+	}
+}
+
+func (fs *FallbackStore) scaleInt64(v int64) int64 {
+	if fs.scaleFactor >= 1.0 || v <= 0 {
+		return v
+	}
+	scaled := int64(math.Floor(float64(v) * fs.scaleFactor))
+	if scaled < 1 {
+		return 1
+	}
+	return scaled
+}
+
+func (fs *FallbackStore) scaleFloat(v float64) float64 {
+	if fs.scaleFactor >= 1.0 || v <= 0 {
+		return v
+	}
+	scaled := v * fs.scaleFactor
+	if scaled <= 0 || math.IsNaN(scaled) || math.IsInf(scaled, 0) {
+		return v
+	}
+	return scaled
+}
+
+// allowPrimary calls fn with panic-safe half-open probe release.
+// It returns (res, handled, err): if handled is true, the caller should return (res, err) directly;
+// otherwise the caller should fall back to the secondary store with err.
+func (fs *FallbackStore) allowPrimary(fn func() (EvalResult, error)) (EvalResult, bool, error) {
+	if fs.primary == nil || !fs.breaker.Allow() {
+		return EvalResult{}, false, ErrCircuitOpen
+	}
+
+	settled := false
+	defer func() {
+		if !settled {
+			fs.breaker.ReleaseProbe()
+		}
+	}()
+
+	res, err := fn()
+	if err == nil {
+		settled = true
+		fs.breaker.ReportSuccess()
+		return res, true, nil
+	}
+	if fs.shouldIgnoreError(err) {
+		// defer releases any half-open probe slot without tripping the breaker.
+		return EvalResult{}, true, err
+	}
+	settled = true
+	fs.breaker.ReportFailure()
+	fs.handlePrimaryError(err)
+	return EvalResult{}, false, err
+}
+
 func (fs *FallbackStore) Reset(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var firstErr error
-	if fs.primary != nil && fs.breaker.Allow() {
-		if err := fs.primary.Reset(ctx, key); err != nil {
-			fs.breaker.ReportFailure()
-			fs.handlePrimaryError(err)
-			firstErr = err
-		} else {
-			fs.breaker.ReportSuccess()
+	if fs.primary != nil {
+		_, handled, err := fs.allowPrimary(func() (EvalResult, error) {
+			return EvalResult{}, fs.primary.Reset(ctx, key)
+		})
+		if handled && err != nil {
+			// Ignored error (e.g., context.Canceled): return immediately.
+			return err
+		}
+		if !handled {
+			fs.handleFallback(key, err)
+			if !errors.Is(err, ErrCircuitOpen) {
+				firstErr = err
+			}
 		}
 	}
 	// Always reset secondary too — prevents stale counters surviving a Redis
@@ -85,55 +196,87 @@ func (fs *FallbackStore) Reset(ctx context.Context, key string) error {
 }
 
 func (fs *FallbackStore) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (EvalResult, error) {
-	if fs.primary != nil && fs.breaker.Allow() {
-		res, err := fs.primary.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
-		if err == nil {
-			fs.breaker.ReportSuccess()
-			return res, nil
-		}
-		fs.breaker.ReportFailure()
-		fs.handlePrimaryError(err)
+	if err := ctx.Err(); err != nil {
+		return EvalResult{}, err
 	}
-	return fs.secondary.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
+	res, handled, fallbackErr := fs.allowPrimary(func() (EvalResult, error) {
+		return fs.primary.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
+	})
+	if handled {
+		return res, fallbackErr
+	}
+	if fs.primary != nil {
+		fs.handleFallback(key, fallbackErr)
+	}
+	scaledCap := fs.scaleInt64(capacity)
+	secRes, err := fs.secondary.AllowTokenBucket(ctx, key, fs.scaleFloat(rate), scaledCap, n, ttl)
+	if err == nil && fs.scaleFactor < 1.0 {
+		secRes.Limit = scaledCap
+	}
+	return secRes, err
 }
 
 func (fs *FallbackStore) AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
-	if fs.primary != nil && fs.breaker.Allow() {
-		res, err := fs.primary.AllowFixedWindow(ctx, key, limit, window, n, ttl)
-		if err == nil {
-			fs.breaker.ReportSuccess()
-			return res, nil
-		}
-		fs.breaker.ReportFailure()
-		fs.handlePrimaryError(err)
+	if err := ctx.Err(); err != nil {
+		return EvalResult{}, err
 	}
-	return fs.secondary.AllowFixedWindow(ctx, key, limit, window, n, ttl)
+	res, handled, fallbackErr := fs.allowPrimary(func() (EvalResult, error) {
+		return fs.primary.AllowFixedWindow(ctx, key, limit, window, n, ttl)
+	})
+	if handled {
+		return res, fallbackErr
+	}
+	if fs.primary != nil {
+		fs.handleFallback(key, fallbackErr)
+	}
+	scaledLimit := fs.scaleInt64(limit)
+	secRes, err := fs.secondary.AllowFixedWindow(ctx, key, scaledLimit, window, n, ttl)
+	if err == nil && fs.scaleFactor < 1.0 {
+		secRes.Limit = scaledLimit
+	}
+	return secRes, err
 }
 
 func (fs *FallbackStore) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
-	if fs.primary != nil && fs.breaker.Allow() {
-		res, err := fs.primary.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
-		if err == nil {
-			fs.breaker.ReportSuccess()
-			return res, nil
-		}
-		fs.breaker.ReportFailure()
-		fs.handlePrimaryError(err)
+	if err := ctx.Err(); err != nil {
+		return EvalResult{}, err
 	}
-	return fs.secondary.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
+	res, handled, fallbackErr := fs.allowPrimary(func() (EvalResult, error) {
+		return fs.primary.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
+	})
+	if handled {
+		return res, fallbackErr
+	}
+	if fs.primary != nil {
+		fs.handleFallback(key, fallbackErr)
+	}
+	scaledLimit := fs.scaleInt64(limit)
+	secRes, err := fs.secondary.AllowSlidingWindowCounter(ctx, key, scaledLimit, window, n, ttl)
+	if err == nil && fs.scaleFactor < 1.0 {
+		secRes.Limit = scaledLimit
+	}
+	return secRes, err
 }
 
 func (fs *FallbackStore) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
-	if fs.primary != nil && fs.breaker.Allow() {
-		res, err := fs.primary.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
-		if err == nil {
-			fs.breaker.ReportSuccess()
-			return res, nil
-		}
-		fs.breaker.ReportFailure()
-		fs.handlePrimaryError(err)
+	if err := ctx.Err(); err != nil {
+		return EvalResult{}, err
 	}
-	return fs.secondary.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
+	res, handled, fallbackErr := fs.allowPrimary(func() (EvalResult, error) {
+		return fs.primary.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
+	})
+	if handled {
+		return res, fallbackErr
+	}
+	if fs.primary != nil {
+		fs.handleFallback(key, fallbackErr)
+	}
+	scaledLimit := fs.scaleInt64(limit)
+	secRes, err := fs.secondary.AllowSlidingWindowLog(ctx, key, scaledLimit, window, n, ttl)
+	if err == nil && fs.scaleFactor < 1.0 {
+		secRes.Limit = scaledLimit
+	}
+	return secRes, err
 }
 
 // Close closes both primary and secondary stores if applicable.

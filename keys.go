@@ -11,28 +11,12 @@ import (
 // KeyExtractor extracts a rate limit key from an HTTP request.
 type KeyExtractor func(r *http.Request) string
 
-// KeyByIP extracts the client IP address as the rate limit key.
+// KeyByIP extracts the direct client TCP IP address (RemoteAddr with port stripped).
+// To prevent X-Forwarded-For / X-Real-IP spoofing, forwarding headers are NOT trusted
+// by default. When running behind a reverse proxy, use NewTrustedIPExtractor with
+// explicit TrustedProxies / TrustedProxyPrefixes or KeyByTrustedHops.
 func KeyByIP(r *http.Request) string {
-	// Check X-Forwarded-For header first (for proxied requests)
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// Take the first IP in the chain
-		if idx := strings.Index(xff, ","); idx != -1 {
-			return strings.TrimSpace(xff[:idx])
-		}
-		return strings.TrimSpace(xff)
-	}
-
-	// Check X-Real-IP header
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return strings.TrimSpace(xri)
-	}
-
-	// Fall back to RemoteAddr
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return ip
+	return KeyByRealIP(r)
 }
 
 // KeyByHeader returns a KeyExtractor that uses a specific header value.
@@ -88,82 +72,144 @@ func KeyByRealIP(r *http.Request) string {
 // TrustedIPConfig configures reverse-proxy-safe client IP extraction.
 type TrustedIPConfig struct {
 	// TrustedProxies lists proxy CIDRs or single IP addresses permitted to set X-Forwarded-For / X-Real-IP.
-	// When specified, forwarding headers are ignored unless RemoteAddr belongs to one of these prefixes,
-	// and X-Forwarded-For is scanned from right to left to find the first untrusted client IP.
+	// When specified (or when TrustedProxyPrefixes is non-empty), forwarding headers are ignored unless
+	// RemoteAddr belongs to one of these prefixes, and X-Forwarded-For is scanned from right to left to
+	// find the first untrusted client IP.
 	TrustedProxies []string
 
-	// TrustedHops is used when TrustedProxies is empty: selects the IP TrustedHops positions from the right
-	// of X-Forwarded-For (e.g., 1 behind a single PaaS reverse proxy such as Render or Cloudflare),
-	// preventing attackers from spoofing leftmost X-Forwarded-For values.
+	// TrustedProxyPrefixes lists pre-parsed proxy prefixes permitted to set forwarding headers.
+	TrustedProxyPrefixes []netip.Prefix
+
+	// TrustedHops is used when no trusted proxy prefixes are configured: selects the IP TrustedHops
+	// positions from the right of X-Forwarded-For (e.g., 1 behind a single PaaS reverse proxy such as
+	// Render or Cloudflare), preventing attackers from spoofing leftmost X-Forwarded-For values.
 	TrustedHops int
+
+	// IPv6PrefixBits optionally masks IPv6 addresses to the given CIDR prefix length (e.g., 64)
+	// to prevent attackers from bypassing limits by rotating addresses within an IPv6 /64 allocation.
+	// Zero disables masking (exact IP address). IPv4 addresses are never masked.
+	IPv6PrefixBits int
 }
 
 // NewTrustedIPExtractor constructs a spoof-resistant client IP KeyExtractor.
 func NewTrustedIPExtractor(cfg TrustedIPConfig) (KeyExtractor, error) {
+	if cfg.IPv6PrefixBits < 0 || cfg.IPv6PrefixBits > 128 {
+		return nil, fmt.Errorf("invalid IPv6PrefixBits %d: must be between 0 and 128", cfg.IPv6PrefixBits)
+	}
+
 	prefixes, err := parseTrustedPrefixes(cfg.TrustedProxies)
 	if err != nil {
 		return nil, err
 	}
+	if len(cfg.TrustedProxyPrefixes) > 0 {
+		if prefixes == nil {
+			prefixes = make([]netip.Prefix, 0, len(cfg.TrustedProxyPrefixes))
+		}
+		for _, pfx := range cfg.TrustedProxyPrefixes {
+			if pfx.IsValid() {
+				prefixes = append(prefixes, pfx.Masked())
+			}
+		}
+	}
 
 	hops := cfg.TrustedHops
+	ipv6Bits := cfg.IPv6PrefixBits
 	return func(r *http.Request) string {
-		peer := parseAddrString(KeyByRealIP(r))
+		rawPeer := KeyByRealIP(r)
+		peer := parseAddrString(rawPeer)
 
 		// Explicit CIDR mode: only trust forwarding headers when direct TCP peer is trusted.
 		if len(prefixes) > 0 {
 			if !peer.IsValid() || !isTrustedPrefix(peer, prefixes) {
 				if peer.IsValid() {
-					return peer.String()
+					return formatAddr(peer, ipv6Bits)
 				}
-				return KeyByRealIP(r)
+				return rawPeer
 			}
 
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if xff := joinXFFHeaders(r); xff != "" {
 				ips := parseXFFAddrs(xff)
 				for i := len(ips) - 1; i >= 0; i-- {
 					if !isTrustedPrefix(ips[i], prefixes) {
-						return ips[i].String()
+						return formatAddr(ips[i], ipv6Bits)
 					}
 				}
 				if len(ips) > 0 {
-					return ips[0].String()
+					return formatAddr(ips[0], ipv6Bits)
 				}
 			}
 
 			if xri := r.Header.Get("X-Real-IP"); xri != "" {
 				if addr := parseAddrString(xri); addr.IsValid() && !isTrustedPrefix(addr, prefixes) {
-					return addr.String()
+					return formatAddr(addr, ipv6Bits)
 				}
 			}
 
-			return peer.String()
+			return formatAddr(peer, ipv6Bits)
 		}
 
 		// Hop-count mode (e.g., managed edge proxies with dynamic proxy IPs):
 		// Walk XFF from the right and skip `hops` reverse-proxy appends.
 		if hops > 0 {
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if xff := joinXFFHeaders(r); xff != "" {
 				ips := parseXFFAddrs(xff)
 				if len(ips) > 0 {
 					idx := len(ips) - hops
 					if idx < 0 {
 						idx = 0
 					}
-					return ips[idx].String()
+					return formatAddr(ips[idx], ipv6Bits)
 				}
 			}
 			if xri := r.Header.Get("X-Real-IP"); xri != "" {
 				if addr := parseAddrString(xri); addr.IsValid() {
-					return addr.String()
+					return formatAddr(addr, ipv6Bits)
 				}
 			}
 		}
 
 		if peer.IsValid() {
-			return peer.String()
+			return formatAddr(peer, ipv6Bits)
 		}
-		return KeyByRealIP(r)
+		return rawPeer
 	}, nil
+}
+
+// MaskIPv6 masks an IPv6 address string to prefixBits (e.g., 64 -> "2001:db8:1:2::/64").
+// IPv4 addresses, invalid IP strings, and out-of-range prefixBits are returned unchanged.
+func MaskIPv6(raw string, prefixBits int) string {
+	if prefixBits <= 0 || prefixBits > 128 {
+		return raw
+	}
+	addr := parseAddrString(raw)
+	if !addr.IsValid() {
+		return raw
+	}
+	return formatAddr(addr, prefixBits)
+}
+
+// KeyByIPv6Prefix wraps a KeyExtractor so any extracted IPv6 address is masked to prefixBits
+// (e.g., 64). If base is nil, KeyByIP is used.
+func KeyByIPv6Prefix(prefixBits int, base KeyExtractor) KeyExtractor {
+	if base == nil {
+		base = KeyByIP
+	}
+	if prefixBits <= 0 || prefixBits > 128 {
+		return base
+	}
+	return func(r *http.Request) string {
+		return MaskIPv6(base(r), prefixBits)
+	}
+}
+
+func formatAddr(addr netip.Addr, ipv6Bits int) string {
+	addr = addr.Unmap()
+	if ipv6Bits > 0 && ipv6Bits <= 128 && addr.Is6() {
+		if pfx, err := addr.Prefix(ipv6Bits); err == nil {
+			return pfx.Masked().String()
+		}
+	}
+	return addr.String()
 }
 
 // KeyByTrustedHops extracts the real client IP assuming `hops` managed reverse proxies in front of the app
@@ -218,6 +264,20 @@ func parseAddrString(raw string) netip.Addr {
 		}
 	}
 	return netip.Addr{}
+}
+
+// joinXFFHeaders joins all X-Forwarded-For header lines with commas to resist
+// multi-header smuggling when proxies append new header lines instead of combining them.
+func joinXFFHeaders(r *http.Request) string {
+	vals := r.Header.Values("X-Forwarded-For")
+	switch len(vals) {
+	case 0:
+		return ""
+	case 1:
+		return vals[0]
+	default:
+		return strings.Join(vals, ",")
+	}
 }
 
 func parseXFFAddrs(header string) []netip.Addr {

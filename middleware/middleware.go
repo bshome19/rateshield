@@ -2,6 +2,7 @@
 package middleware
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"strconv"
@@ -9,6 +10,19 @@ import (
 
 	"github.com/bshome19/rateshield"
 )
+
+// AllowRequest calls FastLimiter.AllowFast when supported to avoid allocating *Result,
+// falling back to Limiter.Allow otherwise.
+func AllowRequest(ctx context.Context, limiter rateshield.Limiter, key string) (rateshield.Result, error) {
+	if fl, ok := limiter.(rateshield.FastLimiter); ok {
+		return fl.AllowFast(ctx, key)
+	}
+	res, err := limiter.Allow(ctx, key)
+	if err != nil || res == nil {
+		return rateshield.Result{}, err
+	}
+	return *res, nil
+}
 
 // Config holds the configuration for rate limiting middleware.
 type Config struct {
@@ -24,13 +38,15 @@ type Config struct {
 	ErrorHandler func(w http.ResponseWriter, r *http.Request, result *rateshield.Result)
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
+	// FailOpen prioritizes general availability; auth, login, OTP, and payment endpoints
+	// should explicitly configure FailClosed.
 	FailStrategy rateshield.FailStrategy
 
 	// Skip is a function to determine if rate limiting should be skipped.
 	Skip func(r *http.Request) bool
 }
 
-// FormatRetryAfterSeconds converts a sub-second or multi-second RetryAfter duration
+// FormatRetryAfterSeconds converts a sub-second or multi-second duration
 // into RFC-compliant whole seconds rounded up (returns 0 when d <= 0).
 func FormatRetryAfterSeconds(d time.Duration) int64 {
 	if d <= 0 {
@@ -43,8 +59,26 @@ func FormatRetryAfterSeconds(d time.Duration) int64 {
 	return secs
 }
 
+// FormatDeniedRetryAfterSeconds formats Retry-After for HTTP 429 responses,
+// clamping values <= 0 to 1 second to prevent immediate client retry bursts.
+func FormatDeniedRetryAfterSeconds(d time.Duration) int64 {
+	secs := FormatRetryAfterSeconds(d)
+	if secs < 1 {
+		return 1
+	}
+	return secs
+}
+
 // SetRateLimitHeaders sets both legacy X-RateLimit-* and modern IETF RateLimit-* headers.
 func SetRateLimitHeaders(w http.ResponseWriter, result *rateshield.Result) {
+	if result == nil {
+		return
+	}
+	SetRateLimitHeadersValue(w, *result)
+}
+
+// SetRateLimitHeadersValue sets rate-limit headers from a Result value without requiring a heap pointer.
+func SetRateLimitHeadersValue(w http.ResponseWriter, result rateshield.Result) {
 	limitStr := strconv.FormatInt(result.Limit, 10)
 	remainingStr := strconv.FormatInt(result.Remaining, 10)
 	resetUnix := strconv.FormatInt(result.ResetAt.Unix(), 10)
@@ -68,12 +102,18 @@ func setRateLimitHeaders(w http.ResponseWriter, result *rateshield.Result) {
 
 // DefaultErrorHandler writes a standard 429 JSON error response with Retry-After header.
 func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
-	retryAfterSec := FormatRetryAfterSeconds(result.RetryAfter)
+	retryAfterSec := FormatDeniedRetryAfterSeconds(result.RetryAfter)
+	var numBuf [20]byte
+	retryStr := string(strconv.AppendInt(numBuf[:0], retryAfterSec, 10))
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSec, 10))
+	w.Header().Set("Retry-After", retryStr)
 	w.WriteHeader(http.StatusTooManyRequests)
-	_, _ = w.Write([]byte(`{"error":"rate limit exceeded","retry_after":` +
-		strconv.FormatInt(retryAfterSec, 10) + `}`))
+
+	var bodyBuf [64]byte
+	body := append(bodyBuf[:0], `{"error":"rate limit exceeded","retry_after":`...)
+	body = strconv.AppendInt(body, retryAfterSec, 10)
+	body = append(body, '}')
+	_, _ = w.Write(body)
 }
 
 func defaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
