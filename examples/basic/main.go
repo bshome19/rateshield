@@ -16,7 +16,6 @@ func main() {
 
 	// Create an in-memory store
 	memStore := store.NewMemory()
-	defer func() { _ = memStore.Close() }()
 
 	// Create a token bucket limiter: 5 requests/second, burst of 10
 	limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
@@ -25,8 +24,10 @@ func main() {
 		Store:    memStore,
 	})
 	if err != nil {
+		_ = memStore.Close()
 		log.Fatalf("Failed to create limiter: %v", err)
 	}
+	defer func() { _ = memStore.Close() }()
 
 	ctx := context.Background()
 	userKey := "user:123"

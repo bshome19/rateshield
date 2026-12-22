@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -118,7 +119,7 @@ func main() {
 
 	// Start server with the listener
 	e.Listener = listener
-	if err := e.Start(""); err != nil && err != http.ErrServerClosed {
+	if err := e.Start(""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)
 	}
 }
