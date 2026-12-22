@@ -3,7 +3,7 @@ module github.com/bshome19/rateshield/middleware/fiber
 go 1.26.0
 
 require (
-	github.com/bshome19/rateshield v0.0.0
+	github.com/bshome19/rateshield v0.1.0
 	github.com/gofiber/fiber/v2 v2.52.16
 )
 
@@ -20,5 +20,3 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/tools v0.52.0 // indirect
 )
-
-replace github.com/bshome19/rateshield => ../..

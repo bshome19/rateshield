@@ -5,7 +5,7 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-22
 
 > ⚠️ **Breaking Migration Warning (`KeyByIP`):** Upgrading behind Nginx, ALB, Cloudflare, or Render with `*Simple` middleware defaults will collapse all clients into the reverse-proxy IP bucket and trigger 429s until you switch to `rateshield.NewTrustedIPExtractor` or `rateshield.KeyByTrustedHops`. For Fiber, setting `ProxyHeader` without `EnableTrustedProxyCheck: true` and `TrustedProxies` leaves forwarding headers spoofable.
 
@@ -47,4 +47,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clamped sub-millisecond `window` and `ttl` durations in Redis Lua calls to prevent division by zero, and respected explicit `ttl` in Fixed Window and Sliding Window Counter Lua scripts.
 - Closed response bodies in `middleware/fiber` tests and replaced `http.NewRequest` with `httptest.NewRequest` in `middleware/gin` tests.
 
-> **Release note:** Sub-module `go.mod` files currently contain local `replace` directives pointing to the repository root for pre-release development. Before tagging a release (e.g., `v0.1.0` or `v1.0.0`), publish the root tag first and update sub-module `require` lines / remove `replace` directives as needed.
