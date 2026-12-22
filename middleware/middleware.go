@@ -30,7 +30,9 @@ type Config struct {
 	Limiter rateshield.Limiter
 
 	// KeyExtractor extracts the rate limit key from the request.
-	// Defaults to KeyByIP if not provided.
+	// Defaults to KeyByIP (direct RemoteAddr) if not provided.
+	// Returning an empty string ("") skips rate limiting for that request.
+	// Prefer bounded route templates over raw URL paths with IDs to avoid key-cardinality blowups.
 	KeyExtractor rateshield.KeyExtractor
 
 	// ErrorHandler is called when rate limit is exceeded.
@@ -96,12 +98,11 @@ func SetRateLimitHeadersValue(w http.ResponseWriter, result rateshield.Result) {
 	w.Header().Set("RateLimit-Reset", strconv.FormatInt(resetDelta, 10))
 }
 
-func setRateLimitHeaders(w http.ResponseWriter, result *rateshield.Result) {
-	SetRateLimitHeaders(w, result)
-}
-
 // DefaultErrorHandler writes a standard 429 JSON error response with Retry-After header.
 func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
+	if result == nil {
+		return
+	}
 	retryAfterSec := FormatDeniedRetryAfterSeconds(result.RetryAfter)
 	var numBuf [20]byte
 	retryStr := string(strconv.AppendInt(numBuf[:0], retryAfterSec, 10))
@@ -114,8 +115,4 @@ func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshi
 	body = strconv.AppendInt(body, retryAfterSec, 10)
 	body = append(body, '}')
 	_, _ = w.Write(body)
-}
-
-func defaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
-	DefaultErrorHandler(w, r, result)
 }

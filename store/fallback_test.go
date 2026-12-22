@@ -335,3 +335,33 @@ func TestFallbackStore_HalfOpenPanicReleasesProbe(t *testing.T) {
 		t.Fatalf("expected breaker CLOSED after recovery, got %v", fb.Breaker().State())
 	}
 }
+
+func TestFallbackStore_NilPrimaryDoesNotScaleSecondary(t *testing.T) {
+	secondary := NewMemory()
+	defer func() { _ = secondary.Close() }()
+
+	fb := NewFallback(FallbackConfig{
+		Primary:             nil,
+		Secondary:           secondary,
+		FallbackScaleFactor: 0.25,
+	})
+	defer func() { _ = fb.Close() }()
+
+	ctx := context.Background()
+	allowed := 0
+	for i := 0; i < 6; i++ {
+		res, err := fb.AllowFixedWindow(ctx, "no-primary", 4, time.Minute, 1, time.Minute)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Limit != 0 {
+			t.Fatalf("expected unscaled EvalResult.Limit=0 when Primary is nil, got %d", res.Limit)
+		}
+		if res.Allowed {
+			allowed++
+		}
+	}
+	if allowed != 4 {
+		t.Fatalf("expected full secondary limit 4 when Primary is nil, got %d allowed", allowed)
+	}
+}

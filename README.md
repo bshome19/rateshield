@@ -13,7 +13,7 @@ A high-performance, distributed, zero-allocation rate limiting library for Go.
 
 - ⚡ **Ultra-Fast & Zero-Allocation** — Sub-40ns execution time and `0 B/op` allocations for Token Bucket, Fixed Window, and Sliding Window Counter.
 - 🪶 **Zero-Dependency Core Module** — The root module (`github.com/bshome19/rateshield`) uses Go stdlib only; Redis and framework middlewares ship as independent sub-modules.
-- 🔒 **Sharded Mutex Memory Engine** — 64-shard FNV-1a hash-partitioned in-memory store with cache-line padding and bounded `MaxEntries` $O(1)$ approximate eviction.
+- 🔒 **Sharded Mutex Memory Engine** — 64-shard `hash/maphash` (per-instance seeded) in-memory store with cache-line padding and bounded `MaxEntries` (`ceil(MaxEntries/64) * 64`, minimum 64 when `> 0`) $O(1)$ approximate eviction.
 - 🔴 **Cluster-Safe Atomic Redis** — Single-RTT Lua scripts using `{hash_tag}` keys (zero `CROSSSLOT` errors) and authoritative Redis `TIME` (zero clock skew).
 - 🛡️ **Multi-Tier Resilient Failover** — Circuit-breaker-backed fallback from Primary (e.g. Redis) to Secondary (e.g. In-Memory) with `FallbackScaleFactor` to prevent limit amplification and client-cancellation safety (`context.Canceled` never trips the breaker).
 - 🎯 **Multiple Rate Limiting Algorithms** — Token Bucket, Sliding Window Counter, Fixed Window Counter, and Sliding Window Log, with weighted cost (`AllowN`) and dynamic per-key/per-tenant quotas (`PolicyResolver`).
@@ -108,7 +108,16 @@ go get github.com/bshome19/rateshield/middleware/echo
 go get github.com/bshome19/rateshield/middleware/chi
 ```
 
-**Requirements:** Core module (`github.com/bshome19/rateshield`) requires **Go 1.24+**. Optional `store/redis` sub-module requires **Go 1.26+** (per `go-redis/v9`).
+**Requirements:**
+
+| Module | Minimum Go Version | Reason |
+| :--- | :---: | :--- |
+| `github.com/bshome19/rateshield` | **Go 1.24+** | Zero external dependencies (stdlib only) |
+| `github.com/bshome19/rateshield/middleware/chi` | **Go 1.24+** | `chi/v5` requires Go 1.24 |
+| `github.com/bshome19/rateshield/middleware/echo` | **Go 1.26+** | `echo/v4` requires Go 1.26 |
+| `github.com/bshome19/rateshield/middleware/fiber` | **Go 1.26+** | Patched `golang.org/x/sys` / `x/tools` require Go 1.26 |
+| `github.com/bshome19/rateshield/middleware/gin` | **Go 1.26+** | Patched `golang.org/x/*` / `quic-go` require Go 1.26 |
+| `github.com/bshome19/rateshield/store/redis` | **Go 1.26+** | `go-redis/v9` requires Go 1.26 |
 
 ---
 
@@ -316,7 +325,7 @@ r.Use(rchi.ChiSimple(limiter))
 | `KeyByIPv6Prefix(64, base)` | Masks extracted IPv6 addresses to `/64` (leaves IPv4 untouched) | Defending against IPv6 subnet rotation |
 | `KeyByHeader(name)` | Rate limits by HTTP header value (e.g., `X-API-Key`) | API keys, Bearer tokens |
 | `KeyByUserID(header)` | Uses User ID header with fallback to `KeyByIP` | Authenticated user sessions |
-| `KeyByEndpoint` | Rate limits by `METHOD:Path` | Endpoint-level global rate limits |
+| `KeyByEndpoint` | Rate limits by `METHOD:Path` (raw path; prefer router route templates for parameterized routes) | Endpoint-level global rate limits |
 
 > 🔒 **Security Tip — `FailOpen` vs. `FailClosed`:** `FailOpen` prioritizes general API availability when the storage backend is unreachable. For **auth, login, OTP, password reset, and payment endpoints**, explicitly configure `FailClosed` on the middleware config to prevent brute-force bypasses during outages.
 

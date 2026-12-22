@@ -18,6 +18,12 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	// Get Redis URL from environment or use default
 	redisURL := os.Getenv("REDIS_URL")
 	if redisURL == "" {
@@ -67,8 +73,10 @@ func main() {
 			Store:  memStore,
 		})
 		if err != nil {
-			log.Fatalf("Failed to create limiter: %v", err)
+			_ = memStore.Close()
+			return fmt.Errorf("failed to create limiter: %w", err)
 		}
+		defer func() { _ = memStore.Close() }()
 	} else {
 		fmt.Println("✅ Connected to Redis at", redisURL)
 		storeName = "Redis"
@@ -78,7 +86,8 @@ func main() {
 			Prefix: "rateshield:demo:",
 		})
 		if err != nil {
-			log.Fatalf("Failed to create Redis store: %v", err)
+			_ = rdb.Close()
+			return fmt.Errorf("failed to create Redis store: %w", err)
 		}
 
 		limiter, err = algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
@@ -87,8 +96,10 @@ func main() {
 			Store:  redisStore,
 		})
 		if err != nil {
-			log.Fatalf("Failed to create limiter: %v", err)
+			_ = redisStore.Close()
+			return fmt.Errorf("failed to create limiter: %w", err)
 		}
+		defer func() { _ = redisStore.Close() }()
 	}
 
 	// Create HTTP server
@@ -121,7 +132,7 @@ func main() {
 		fmt.Printf("⚠️  Port %s is in use, finding available port...\n", port)
 		listener, err = net.Listen("tcp", ":0") // :0 means any available port
 		if err != nil {
-			log.Fatalf("Failed to find available port: %v", err)
+			return fmt.Errorf("failed to find available port: %w", err)
 		}
 	}
 
@@ -139,8 +150,13 @@ func main() {
 	fmt.Println("Press Ctrl+C to stop the server")
 	fmt.Println()
 
-	// Use the listener we already created
-	if err := http.Serve(listener, handler); err != nil {
-		log.Fatalf("Server failed: %v", err)
+	// Use the listener we already created with explicit ReadHeaderTimeout.
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
+	if err := srv.Serve(listener); err != nil {
+		return fmt.Errorf("server failed: %w", err)
+	}
+	return nil
 }

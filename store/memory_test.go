@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -532,8 +533,92 @@ func TestMemory_BoundedMaxEntries(t *testing.T) {
 }
 
 func TestMemory_ShardCacheLinePadding(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("64-byte cache-line padding check applies to 64-bit architectures")
+	}
 	if got := unsafe.Sizeof(shard{}); got != 64 {
 		t.Fatalf("expected shard size to equal 64 bytes (single cache line), got %d", got)
+	}
+}
+
+func TestMemory_HardeningRegressions(t *testing.T) {
+	m := NewMemory()
+	defer func() { _ = m.Close() }()
+
+	// Nil state rejected.
+	if err := m.Set(t.Context(), "k", nil, time.Minute); err == nil {
+		t.Errorf("expected error for nil state in Set")
+	}
+
+	// Canceled context rejected across Get/Set/Increment/Reset.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := m.Get(canceled, "k"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Get canceled err = %v, want context.Canceled", err)
+	}
+	if err := m.Set(canceled, "k", &State{}, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Errorf("Set canceled err = %v, want context.Canceled", err)
+	}
+	if _, err := m.Increment(canceled, "k", time.Minute); !errors.Is(err, context.Canceled) {
+		t.Errorf("Increment canceled err = %v, want context.Canceled", err)
+	}
+	if err := m.Reset(canceled, "k"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Reset canceled err = %v, want context.Canceled", err)
+	}
+
+	// Tiny positive rate and NaN/Inf rates must not overflow duration or poison tokens.
+	ctx := t.Context()
+	if res, err := m.AllowTokenBucket(ctx, "tiny", 1e-20, 1, 1, time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("tiny rate seed: res=%+v err=%v", res, err)
+	}
+	if res, err := m.AllowTokenBucket(ctx, "tiny", 1e-20, 1, 1, time.Minute); err != nil || res.Allowed || res.RetryAfter != time.Duration(math.MaxInt64) {
+		t.Fatalf("tiny rate denied should clamp RetryAfter to MaxInt64, got res=%+v err=%v", res, err)
+	}
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		res, err := m.AllowTokenBucket(ctx, "badrate", bad, 2, 1, time.Second)
+		if err != nil || res.Remaining < 0 || res.RetryAfter < 0 {
+			t.Fatalf("bad rate %v caused invalid result: res=%+v err=%v", bad, res, err)
+		}
+		sh := m.getShard("badrate")
+		sh.mu.Lock()
+		tok := sh.data["badrate"].tokens
+		sh.mu.Unlock()
+		if math.IsNaN(tok) || math.IsInf(tok, 0) {
+			t.Fatalf("bad rate %v poisoned stored tokens: %v", bad, tok)
+		}
+	}
+
+	// SlidingWindowLog enforces window floor on expiresAt and clears evicted slice tails.
+	if res, err := m.AllowSlidingWindowLog(ctx, "swl_floor", 1, 100*time.Millisecond, 1, time.Millisecond); err != nil || !res.Allowed {
+		t.Fatalf("swl_floor first: res=%+v err=%v", res, err)
+	}
+	time.Sleep(20 * time.Millisecond) // > ttl(1ms), < window(100ms)
+	if res, err := m.AllowSlidingWindowLog(ctx, "swl_floor", 1, 100*time.Millisecond, 1, time.Millisecond); err != nil || res.Allowed {
+		t.Fatalf("expected swl_floor entry to stay active for window duration, got res=%+v err=%v", res, err)
+	}
+	// Trigger binary search eviction and confirm tail entries are cleared.
+	if res, err := m.AllowSlidingWindowLog(ctx, "swl_clear", 3, 25*time.Millisecond, 2, time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("swl_clear seed: res=%+v err=%v", res, err)
+	}
+	time.Sleep(35 * time.Millisecond)
+	if res, err := m.AllowSlidingWindowLog(ctx, "swl_clear", 3, 25*time.Millisecond, 1, time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("swl_clear post-expiry: res=%+v err=%v", res, err)
+	}
+	sh := m.getShard("swl_clear")
+	sh.mu.Lock()
+	entry := sh.data["swl_clear"]
+	fullSlice := entry.requests[:cap(entry.requests)]
+	for i := len(entry.requests); i < len(fullSlice); i++ {
+		if !fullSlice[i].IsZero() {
+			sh.mu.Unlock()
+			t.Fatalf("expected evicted tail slot %d to be zeroed by clear()", i)
+		}
+	}
+	sh.mu.Unlock()
+
+	// SlidingWindowLog with window <= 0 clamps safely to 1ms.
+	if res, err := m.AllowSlidingWindowLog(ctx, "swl_zero_win", 1, 0, 1, time.Second); err != nil || !res.Allowed {
+		t.Fatalf("swl_zero_win: res=%+v err=%v", res, err)
 	}
 }
 

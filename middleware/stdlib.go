@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/bshome19/rateshield"
 )
@@ -44,6 +45,8 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 			SetRateLimitHeadersValue(w, result)
 
 			if !result.Allowed {
+				var numBuf [20]byte
+				w.Header().Set("Retry-After", string(strconv.AppendInt(numBuf[:0], FormatDeniedRetryAfterSeconds(result.RetryAfter), 10)))
 				resCopy := result
 				cfg.ErrorHandler(w, r, &resCopy)
 				return

@@ -35,14 +35,14 @@ func (s State) String() string {
 	}
 }
 
-// Breaker implements a fast, lock-free on hot-path circuit breaker.
+// Breaker implements a fast, lock-free on the closed hot-path circuit breaker.
 type Breaker struct {
 	state            int32 // State atomic
-	halfOpenInFlight int32 // atomic guard ensuring single in-flight probe in StateHalfOpen
+	halfOpenInFlight int32 // guard ensuring single in-flight probe in StateHalfOpen (protected by mu)
 	failureCount     int64
 	successCount     int64
 	openUntil        int64  // monotonic nanoseconds since startTime
-	generation       uint64 // monotonic epoch guarding against stale cross-cycle trips
+	generation       uint64 // monotonic epoch guarding against stale cross-cycle ABA races
 
 	startTime        time.Time
 	failureThreshold int64
@@ -91,61 +91,80 @@ func (b *Breaker) monotonicNow() int64 {
 // Allow returns true if the primary store should be attempted.
 // In StateHalfOpen, at most one concurrent probe is permitted at a time to avoid a thundering herd.
 func (b *Breaker) Allow() bool {
+	allowed, _ := b.AllowWithGeneration()
+	return allowed
+}
+
+// AllowWithGeneration returns (true, gen) if the primary store should be attempted.
+// Callers should pass gen to ReportSuccessGen, ReportFailureGen, or ReleaseProbeGen so
+// delayed completions from an earlier half-open cycle cannot mutate a newer cycle's state.
+func (b *Breaker) AllowWithGeneration() (bool, uint64) {
 	st := State(atomic.LoadInt32(&b.state))
 	if st == StateClosed {
-		return true
+		return true, atomic.LoadUint64(&b.generation)
 	}
 
-	if st == StateOpen {
-		openUntil := atomic.LoadInt64(&b.openUntil)
-		if b.monotonicNow() < openUntil {
-			return false
-		}
-
-		// Cooldown elapsed: transition to half-open under lock so successCount reset
-		// and probe slot acquisition are atomic with the state change.
-		b.mu.Lock()
-		if State(atomic.LoadInt32(&b.state)) == StateOpen && b.monotonicNow() >= atomic.LoadInt64(&b.openUntil) {
-			atomic.StoreInt64(&b.successCount, 0)
-			atomic.StoreInt32(&b.halfOpenInFlight, 1)
-			atomic.StoreInt32(&b.state, int32(StateHalfOpen))
-			b.mu.Unlock()
-			return true
-		}
-		st = State(atomic.LoadInt32(&b.state))
-		b.mu.Unlock()
-		if st == StateClosed {
-			return true
-		}
-		if st != StateHalfOpen {
-			return false
-		}
+	if st == StateOpen && b.monotonicNow() < atomic.LoadInt64(&b.openUntil) {
+		return false, 0
 	}
 
-	// StateHalfOpen: admit only one in-flight probe at a time.
-	return atomic.CompareAndSwapInt32(&b.halfOpenInFlight, 0, 1)
+	// StateOpen (cooldown elapsed) or StateHalfOpen: synchronize under mu so state,
+	// generation capture, and half-open probe ownership are strictly atomic (no ABA window).
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	st = State(atomic.LoadInt32(&b.state))
+	switch st {
+	case StateClosed:
+		return true, atomic.LoadUint64(&b.generation)
+	case StateOpen:
+		if b.monotonicNow() < atomic.LoadInt64(&b.openUntil) {
+			return false, 0
+		}
+		atomic.StoreInt64(&b.successCount, 0)
+		atomic.StoreInt32(&b.halfOpenInFlight, 1)
+		gen := atomic.AddUint64(&b.generation, 1)
+		atomic.StoreInt32(&b.state, int32(StateHalfOpen))
+		return true, gen
+	case StateHalfOpen:
+		if atomic.LoadInt32(&b.halfOpenInFlight) != 0 {
+			return false, 0
+		}
+		atomic.StoreInt32(&b.halfOpenInFlight, 1)
+		return true, atomic.LoadUint64(&b.generation)
+	default:
+		return false, 0
+	}
 }
 
 // ReportSuccess records a successful call to the primary store.
 func (b *Breaker) ReportSuccess() {
+	b.ReportSuccessGen(atomic.LoadUint64(&b.generation))
+}
+
+// ReportSuccessGen records a successful call scoped to the generation returned by AllowWithGeneration.
+func (b *Breaker) ReportSuccessGen(expectedGen uint64) {
 	st := State(atomic.LoadInt32(&b.state))
 	if st == StateClosed {
-		atomic.StoreInt64(&b.failureCount, 0)
+		if atomic.LoadUint64(&b.generation) == expectedGen {
+			atomic.StoreInt64(&b.failureCount, 0)
+		}
 		return
 	}
 
 	if st == StateHalfOpen {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if State(atomic.LoadInt32(&b.state)) != StateHalfOpen || atomic.LoadUint64(&b.generation) != expectedGen {
+			return
+		}
 		succ := atomic.AddInt64(&b.successCount, 1)
 		if succ >= b.successThreshold {
-			b.mu.Lock()
-			if State(atomic.LoadInt32(&b.state)) == StateHalfOpen {
-				atomic.StoreInt64(&b.failureCount, 0)
-				atomic.StoreInt64(&b.successCount, 0)
-				atomic.StoreInt32(&b.halfOpenInFlight, 0)
-				atomic.AddUint64(&b.generation, 1)
-				atomic.StoreInt32(&b.state, int32(StateClosed))
-			}
-			b.mu.Unlock()
+			atomic.StoreInt64(&b.failureCount, 0)
+			atomic.StoreInt64(&b.successCount, 0)
+			atomic.StoreInt32(&b.halfOpenInFlight, 0)
+			atomic.AddUint64(&b.generation, 1)
+			atomic.StoreInt32(&b.state, int32(StateClosed))
 		} else {
 			atomic.StoreInt32(&b.halfOpenInFlight, 0)
 		}
@@ -155,27 +174,42 @@ func (b *Breaker) ReportSuccess() {
 // ReleaseProbe releases the half-open probe slot without recording a success or failure.
 // Call this when an admitted probe is aborted for non-backend reasons (e.g., context.Canceled).
 func (b *Breaker) ReleaseProbe() {
-	if State(atomic.LoadInt32(&b.state)) == StateHalfOpen {
+	b.ReleaseProbeGen(atomic.LoadUint64(&b.generation))
+}
+
+// ReleaseProbeGen releases the half-open probe slot only if the breaker is still in the
+// exact half-open cycle identified by expectedGen.
+func (b *Breaker) ReleaseProbeGen(expectedGen uint64) {
+	if State(atomic.LoadInt32(&b.state)) != StateHalfOpen {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if State(atomic.LoadInt32(&b.state)) == StateHalfOpen && atomic.LoadUint64(&b.generation) == expectedGen {
 		atomic.StoreInt32(&b.halfOpenInFlight, 0)
 	}
 }
 
 // ReportFailure records a failed call to the primary store.
 func (b *Breaker) ReportFailure() {
-	st := State(atomic.LoadInt32(&b.state))
-	gen := atomic.LoadUint64(&b.generation)
+	b.ReportFailureGen(atomic.LoadUint64(&b.generation))
+}
 
+// ReportFailureGen records a failed call scoped to the generation returned by AllowWithGeneration.
+func (b *Breaker) ReportFailureGen(expectedGen uint64) {
+	st := State(atomic.LoadInt32(&b.state))
 	if st == StateHalfOpen {
-		// Probe failed, immediately trip back to open with full cooldown
-		atomic.StoreInt32(&b.halfOpenInFlight, 0)
-		b.trip(gen)
+		b.trip(expectedGen)
 		return
 	}
 
 	if st == StateClosed {
+		if atomic.LoadUint64(&b.generation) != expectedGen {
+			return
+		}
 		fails := atomic.AddInt64(&b.failureCount, 1)
 		if fails >= b.failureThreshold {
-			b.trip(gen)
+			b.trip(expectedGen)
 		}
 	}
 }

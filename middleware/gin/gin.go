@@ -16,7 +16,8 @@ type GinConfig struct {
 	Limiter rateshield.Limiter
 
 	// KeyExtractor extracts the rate limit key from the request.
-	// Defaults to KeyByIP if not provided.
+	// Defaults to KeyByIP (direct RemoteAddr) if not provided.
+	// Returning an empty string ("") skips rate limiting for that request.
 	KeyExtractor rateshield.KeyExtractor
 
 	// ErrorHandler is called when rate limit is exceeded.
@@ -66,6 +67,8 @@ func Gin(cfg GinConfig) gingonic.HandlerFunc {
 		middleware.SetRateLimitHeadersValue(c.Writer, result)
 
 		if !result.Allowed {
+			var numBuf [20]byte
+			c.Header("Retry-After", string(strconv.AppendInt(numBuf[:0], middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter), 10)))
 			resCopy := result
 			cfg.ErrorHandler(c, &resCopy)
 			c.Abort()
@@ -78,7 +81,6 @@ func Gin(cfg GinConfig) gingonic.HandlerFunc {
 
 func defaultGinErrorHandler(c *gingonic.Context, result *rateshield.Result) {
 	retryAfterSec := middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter)
-	c.Header("Retry-After", strconv.FormatInt(retryAfterSec, 10))
 	c.JSON(http.StatusTooManyRequests, gingonic.H{
 		"error":       "rate limit exceeded",
 		"retry_after": retryAfterSec,

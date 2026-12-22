@@ -26,7 +26,9 @@ func KeyByHeader(header string) KeyExtractor {
 	}
 }
 
-// KeyByEndpoint extracts the HTTP method and path as the rate limit key.
+// KeyByEndpoint extracts the HTTP method and raw request path as the rate limit key.
+// Note: raw URL paths containing dynamic IDs (e.g., /users/123) cause unbounded key cardinality;
+// prefer router route templates (such as Echo's c.Path() or Chi's RouteContext) for parameterized routes.
 func KeyByEndpoint(r *http.Request) string {
 	return r.Method + ":" + r.URL.Path
 }

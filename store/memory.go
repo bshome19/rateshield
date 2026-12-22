@@ -2,6 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
+	"hash/maphash"
+	"math"
+	"sort"
 	"sync"
 	"time"
 )
@@ -9,17 +13,21 @@ import (
 const (
 	numShards       = 64
 	evictSampleSize = 32
-	offset64        = 14695981039346656037
-	prime64         = 1099511628211
+	maxDurationSecs = float64(math.MaxInt64) / float64(time.Second)
 )
 
-func fnv1a(key string) uint64 {
-	var hash uint64 = offset64
-	for i := 0; i < len(key); i++ {
-		hash ^= uint64(key[i])
-		hash *= prime64
+func isValidPositiveRate(rate float64) bool {
+	return rate > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
+}
+
+func secondsToDuration(secs float64) time.Duration {
+	if secs <= 0 || math.IsNaN(secs) {
+		return 0
 	}
-	return hash
+	if secs >= maxDurationSecs || math.IsInf(secs, 1) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(secs * float64(time.Second))
 }
 
 // MemoryConfig configures the sharded in-memory rate-limit store.
@@ -37,6 +45,7 @@ type MemoryConfig struct {
 // Memory is a high-performance, sharded in-memory implementation of Store.
 type Memory struct {
 	shards          [numShards]*shard
+	seed            maphash.Seed
 	maxPerShard     int
 	cleanupInterval time.Duration
 	closeCh         chan struct{}
@@ -81,6 +90,7 @@ func NewMemoryWithConfig(cfg MemoryConfig) *Memory {
 	}
 
 	m := &Memory{
+		seed:            maphash.MakeSeed(),
 		maxPerShard:     maxPerShard,
 		cleanupInterval: interval,
 		closeCh:         make(chan struct{}),
@@ -134,12 +144,15 @@ func (m *Memory) ensureCapacityLocked(s *shard, now time.Time) {
 }
 
 func (m *Memory) getShard(key string) *shard {
-	idx := fnv1a(key) & (numShards - 1)
+	idx := maphash.String(m.seed, key) & (numShards - 1)
 	return m.shards[idx]
 }
 
 // Get retrieves the state for a key.
 func (m *Memory) Get(ctx context.Context, key string) (*State, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -167,6 +180,12 @@ func (m *Memory) Get(ctx context.Context, key string) (*State, error) {
 
 // Set saves the state for a key with a TTL.
 func (m *Memory) Set(ctx context.Context, key string, state *State, ttl time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if state == nil {
+		return errors.New("rate limit state must not be nil")
+	}
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -192,6 +211,9 @@ func (m *Memory) Set(ctx context.Context, key string, state *State, ttl time.Dur
 
 // Increment atomically increments the count for a key.
 func (m *Memory) Increment(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -216,6 +238,9 @@ func (m *Memory) Increment(ctx context.Context, key string, ttl time.Duration) (
 
 // Reset removes the state for a key.
 func (m *Memory) Reset(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -243,6 +268,7 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 	defer s.mu.Unlock()
 
 	now := time.Now()
+	validRate := isValidPositiveRate(rate)
 	e, ok := s.data[key]
 	switch {
 	case !ok || now.After(e.expiresAt):
@@ -257,7 +283,7 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 	case e.lastUpd.IsZero():
 		e.tokens = float64(capacity)
 		e.lastUpd = now
-	default:
+	case validRate:
 		elapsed := now.Sub(e.lastUpd).Seconds()
 		if elapsed > 0 {
 			e.tokens += elapsed * rate
@@ -282,27 +308,25 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 
 	var retryAfter time.Duration
 	if !allowed {
-		if rate <= 0 {
-			retryAfter = ttl
+		if !validRate {
+			if ttl > 0 {
+				retryAfter = ttl
+			}
 		} else {
 			tokensNeeded := float64(n) - e.tokens
-			retryAfter = time.Duration((tokensNeeded / rate) * float64(time.Second))
-			if retryAfter < 0 {
-				retryAfter = 0
-			}
+			retryAfter = secondsToDuration(tokensNeeded / rate)
 		}
 	}
 
 	var resetAt time.Time
-	if rate <= 0 {
+	if !validRate {
 		resetAt = now.Add(ttl)
 	} else {
 		missingTokens := float64(capacity) - e.tokens
 		if missingTokens < 0 {
 			missingTokens = 0
 		}
-		resetSecs := missingTokens / rate
-		resetAt = now.Add(time.Duration(resetSecs * float64(time.Second)))
+		resetAt = now.Add(secondsToDuration(missingTokens / rate))
 	}
 
 	return EvalResult{
@@ -475,6 +499,9 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 	defer s.mu.Unlock()
 
 	now := time.Now()
+	if window <= 0 {
+		window = time.Millisecond
+	}
 	windowStart := now.Add(-window)
 
 	e, ok := s.data[key]
@@ -489,20 +516,25 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 		s.data[key] = e
 	}
 
-	e.expiresAt = now.Add(ttl)
-
-	// Since timestamps are added in chronological order, find first unexpired index
-	cutoff := 0
-	for cutoff < len(e.requests) && !e.requests[cutoff].After(windowStart) {
-		cutoff++
+	effectiveTTL := ttl
+	if effectiveTTL < window {
+		effectiveTTL = window
 	}
+	e.expiresAt = now.Add(effectiveTTL)
+
+	// Timestamps are appended chronologically; binary search finds the first unexpired entry in O(log N).
+	cutoff := sort.Search(len(e.requests), func(i int) bool {
+		return e.requests[i].After(windowStart)
+	})
 	if cutoff > 0 {
-		// Re-slice to remove expired timestamps and release large backing arrays if emptied
+		// Re-slice to remove expired timestamps, clear evicted tails to release *time.Location
+		// pointers for GC, and release large backing arrays if emptied.
 		rem := len(e.requests) - cutoff
 		if rem == 0 && cap(e.requests) > 64 {
 			e.requests = make([]time.Time, 0, 16)
 		} else {
 			copy(e.requests, e.requests[cutoff:])
+			clear(e.requests[rem:])
 			e.requests = e.requests[:rem]
 		}
 	}

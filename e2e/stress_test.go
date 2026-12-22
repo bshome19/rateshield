@@ -84,14 +84,19 @@ func TestE2E_DistributedRedisStress(t *testing.T) {
 		Prefix: "stress:",
 	})
 	if err != nil {
+		_ = rClient.Close()
 		t.Fatalf("failed to create redis store: %v", err)
 	}
+	defer func() { _ = rStore.Close() }()
 
-	limiter, _ := algorithms.NewSlidingWindowCounter(algorithms.SlidingWindowCounterConfig{
+	limiter, err := algorithms.NewSlidingWindowCounter(algorithms.SlidingWindowCounterConfig{
 		Limit:  1000,
 		Window: time.Minute,
 		Store:  rStore,
 	})
+	if err != nil {
+		t.Fatalf("failed to create limiter: %v", err)
+	}
 
 	const totalWorkers = 2000
 	var allowedCount int64

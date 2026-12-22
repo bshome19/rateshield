@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -248,5 +249,84 @@ func TestRedisStore_IdempotentCloseAndSkipCloseClient(t *testing.T) {
 	}
 	if err := sharedClient.Ping(context.Background()).Err(); err != nil {
 		t.Fatalf("expected shared Redis client to remain open when SkipCloseClient=true, got %v", err)
+	}
+}
+
+func TestRedisStore_HardeningRegressions(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	ctx := context.Background()
+
+	// Set rejects nil state.
+	if err := s.Set(ctx, "k", nil, time.Minute); err == nil {
+		t.Errorf("expected error for nil state in Set")
+	}
+
+	// TokenBucket rejects NaN / Inf rates.
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if _, err := s.AllowTokenBucket(ctx, "badrate", bad, 5, 1, time.Minute); err == nil {
+			t.Errorf("expected error for invalid token bucket rate %v", bad)
+		}
+	}
+
+	// FixedWindow with requested > limit must NOT create zombie keys or overflow INCRBY.
+	res, err := s.AllowFixedWindow(ctx, "fw_huge", 5, time.Minute, math.MaxInt64, time.Minute)
+	if err != nil || res.Allowed {
+		t.Fatalf("expected MaxInt64 cost denied cleanly without error, got res=%+v err=%v", res, err)
+	}
+	for _, k := range mr.Keys() {
+		if strings.Contains(k, "fw_huge") {
+			t.Errorf("expected denied FixedWindow request not to create zombie key %q", k)
+		}
+	}
+
+	// TokenBucket denied without refill must not extend TTL.
+	mr.SetTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if res, err := s.AllowTokenBucket(ctx, "tb_nottl", 1, 1, 1, 30*time.Second); err != nil || !res.Allowed {
+		t.Fatalf("tb_nottl seed failed: res=%+v err=%v", res, err)
+	}
+	mr.FastForward(100 * time.Millisecond) // not enough to refill; wait — check no TTL extension below:
+	initialTTL := mr.TTL(s.baseKey("tb_nottl"))
+	if res, err := s.AllowTokenBucket(ctx, "tb_nottl", 1, 1, 1, 10*time.Minute); err != nil || res.Allowed {
+		t.Fatalf("expected second tb_nottl denied, got res=%+v err=%v", res, err)
+	}
+	afterTTL := mr.TTL(s.baseKey("tb_nottl"))
+	if afterTTL > initialTTL {
+		t.Fatalf("denied TokenBucket request extended TTL from %v to %v", initialTTL, afterTTL)
+	}
+
+	// Reset with braces in prefix must NOT delete sibling keys (e.g., "user" vs "user:other").
+	client := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	defer func() { _ = client.Close() }()
+	bracedStore, err := New(Config{
+		Client:          client,
+		Prefix:          "app:{prod}:",
+		SkipCloseClient: true,
+	})
+	if err != nil {
+		t.Fatalf("New braced prefix: %v", err)
+	}
+	if _, err := bracedStore.AllowFixedWindow(ctx, "user", 5, time.Minute, 1, time.Minute); err != nil {
+		t.Fatalf("AllowFixedWindow user: %v", err)
+	}
+	if _, err := bracedStore.AllowFixedWindow(ctx, "user:other", 5, time.Minute, 1, time.Minute); err != nil {
+		t.Fatalf("AllowFixedWindow user:other: %v", err)
+	}
+	if err := bracedStore.Reset(ctx, "user"); err != nil {
+		t.Fatalf("Reset user: %v", err)
+	}
+	foundSibling := false
+	for _, k := range mr.Keys() {
+		if strings.HasPrefix(k, "app:{prod}:user:fw:") {
+			t.Errorf("expected key %q to be deleted by Reset(user)", k)
+		}
+		if strings.HasPrefix(k, "app:{prod}:user:other:fw:") {
+			foundSibling = true
+		}
+	}
+	if !foundSibling {
+		t.Errorf("Reset(user) with braced prefix deleted sibling key user:other")
 	}
 }

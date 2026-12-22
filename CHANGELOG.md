@@ -5,6 +5,36 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Generation-scoped circuit breaker API (`AllowWithGeneration`, `ReportSuccessGen`, `ReportFailureGen`, `ReleaseProbeGen`) closing the half-open ABA race; wired into `store.FallbackStore`.
+- `WithChiFailStrategy` option in `middleware/chi`.
+- Go `1.24.x` CI job covering the root module and `middleware/chi`, pinned `govulncheck` (`v1.11.0`), and per-module coverage reporting in `.github/workflows/ci.yml`.
+- Circuit-breaker recovery test (open -> half-open -> closed) in `e2e/chaos_test.go`, plus unit regression tests for `NaN`/`Inf` rates, window overflow, dynamic `SlidingWindow` TTL, `hash/maphash` / `Memory` hardening, half-open ABA safety, `Primary: nil` fallback scaling, Redis `fwScript`/`tbScript`/braced-prefix `Reset`, `DefaultErrorHandler(nil)`, and `ChiKeyByURLParam`.
+
+### Changed
+- Replaced unseeded `fnv1a` shard hashing in `store.Memory` with per-instance seeded `hash/maphash` (eliminates single-shard HashDoS while keeping `0 B/op`, `0 allocs/op`).
+- Switched `store.Memory.AllowSlidingWindowLog` cutoff to `sort.Search` ($O(\log N)$), zeroed evicted slice tails with `clear()`, clamped `window <= 0` to `1ms`, and enforced a `window` floor on `expiresAt`.
+- Refactored Redis `fwScript` to check `requested <= limit and count <= (limit - requested)` before `INCRBY` (eliminating write amplification, zombie keys, and overflow errors) and updated `swcScript` / `swlScript` with overflow-safe checks.
+- Updated Redis `tbScript` to skip `HSET`/`PEXPIRE` when denied without refill (no write amplification or TTL extension under DDoS).
+- Updated `store/redis` `Reset` to scan only `:fw:*` and `:swc:*` plus directly unlink `fullKey`, `:swl`, and `:swl:seq` using batched `UNLINK` (eliminates braced-prefix sibling collisions and avoids blocking deletes). Modernized `parseEvalResult` from `interface{}` to `any`.
+- Reconciled `EchoKeyByIP`, `EchoKeyByIPAndPath`, and `EchoKeyByUserID` to use `rateshield.KeyByIP(c.Request())`, invoked both `Skip` and `Skipper` when both are set, and replaced `map[string]interface{}{}` with stack-allocated `c.JSONBlob`.
+- Removed silent URL query-parameter fallback from `ChiKeyByURLParam` to prevent cache-busting bypasses.
+- Set `Retry-After` consistently before invoking custom `ErrorHandler`s in `stdlib`, `gin`, and `echo` (matching `fiber`).
+- Removed redundant unexported `setRateLimitHeaders` / `defaultErrorHandler` wrappers in `middleware`.
+- Lowered `middleware/chi/go.mod` to `go 1.24.0` and documented per-module Go requirements in `README.md`.
+- Closed stores/clients, checked `apiLimiter` errors, and added `ReadHeaderTimeout` / `ReadTimeout` across `e2e/` and `examples/`.
+- **Note on `.golangci.yml`:** `gocritic` `hugeParam` is already disabled by default in `golangci-lint` v2 (explicitly listing it emits a warning), so it is intentionally omitted from `.golangci.yml`.
+
+### Fixed
+- Rejected `NaN` and `Inf` rates in `NewTokenBucket`, `TokenBucket.AllowNFast`, and `store/redis` `AllowTokenBucket`; guarded `store.Memory.AllowTokenBucket` against `NaN`/`Inf` rates and `time.Duration` overflow via `secondsToDuration`.
+- Guarded `window * 2` against `time.Duration` overflow in `NewFixedWindow`, `NewSlidingWindowCounter`, and `NewSlidingWindow`, and prevented dynamic `PolicyResolver` overrides with `p.TTL == 0` from leaving `SlidingWindow` with `ttl < window`.
+- Guarded `Set` against `state == nil` in both `store.Memory` and `store/redis`, and checked `ctx.Err()` consistently in `store.Memory` `Get`, `Set`, `Increment`, and `Reset`.
+- Prevented `FallbackStore` from scaling secondary limits when `Primary == nil`.
+- Added `result == nil` guard in `middleware.DefaultErrorHandler`.
+- Guarded `TestMemory_ShardCacheLinePadding` to 64-bit architectures only.
+
 ## [0.1.0] - 2026-12-22
 
 > ⚠️ **Breaking Migration Warning (`KeyByIP`):** Upgrading behind Nginx, ALB, Cloudflare, or Render with `*Simple` middleware defaults will collapse all clients into the reverse-proxy IP bucket and trigger 429s until you switch to `rateshield.NewTrustedIPExtractor` or `rateshield.KeyByTrustedHops`. For Fiber, setting `ProxyHeader` without `EnableTrustedProxyCheck: true` and `TrustedProxies` leaves forwarding headers spoofable.

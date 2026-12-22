@@ -16,6 +16,12 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	// Create store
 	memStore := store.NewMemory()
 
@@ -26,8 +32,10 @@ func main() {
 		Store:  memStore,
 	})
 	if err != nil {
-		log.Fatalf("Failed to create limiter: %v", err)
+		_ = memStore.Close()
+		return fmt.Errorf("failed to create limiter: %w", err)
 	}
+	defer func() { _ = memStore.Close() }()
 
 	// Set Gin to release mode to reduce noise
 	gin.SetMode(gin.ReleaseMode)
@@ -51,11 +59,14 @@ func main() {
 	})
 
 	// API endpoint with stricter limits
-	apiLimiter, _ := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
 		Rate:     2,
 		Capacity: 5,
 		Store:    memStore,
 	})
+	if err != nil {
+		return fmt.Errorf("failed to create API limiter: %w", err)
+	}
 
 	api := r.Group("/api")
 	api.Use(rgin.Gin(rgin.GinConfig{
@@ -82,7 +93,7 @@ func main() {
 		fmt.Printf("⚠️  Port %s is in use, finding available port...\n", port)
 		listener, err = net.Listen("tcp", ":0")
 		if err != nil {
-			log.Fatalf("Failed to find available port: %v", err)
+			return fmt.Errorf("failed to find available port: %w", err)
 		}
 	}
 
@@ -98,8 +109,13 @@ func main() {
 	fmt.Println("Press Ctrl+C to stop the server")
 	fmt.Println()
 
-	// Serve using the listener
-	if err := http.Serve(listener, r); err != nil {
-		log.Fatalf("Server failed: %v", err)
+	// Serve using the listener with explicit ReadHeaderTimeout.
+	srv := &http.Server{
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
+	if err := srv.Serve(listener); err != nil {
+		return fmt.Errorf("server failed: %w", err)
+	}
+	return nil
 }

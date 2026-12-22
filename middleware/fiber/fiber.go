@@ -16,9 +16,10 @@ type FiberConfig struct {
 	Limiter rateshield.Limiter
 
 	// KeyExtractor extracts the rate limit key from the request.
-	// Defaults to c.IP(). In Fiber, c.IP() reads RemoteAddr unless ProxyHeader is set;
-	// if you enable ProxyHeader behind a reverse proxy, also set EnableTrustedProxyCheck
-	// and TrustedProxies in fiber.Config to prevent header spoofing.
+	// Defaults to c.IP(). Returning an empty string ("") skips rate limiting for that request.
+	// In Fiber, c.IP() reads RemoteAddr unless ProxyHeader is set; if you enable ProxyHeader
+	// behind a reverse proxy, also set EnableTrustedProxyCheck and TrustedProxies in fiber.Config
+	// to prevent header spoofing.
 	KeyExtractor func(c *gofiber.Ctx) string
 
 	// ErrorHandler is called when rate limit is exceeded.
@@ -110,14 +111,16 @@ func FiberKeyByHeader(header string) func(c *gofiber.Ctx) string {
 	}
 }
 
-// FiberKeyByRoute returns a key extractor that uses the route path.
+// FiberKeyByRoute returns a key extractor that uses the HTTP method and raw request path (c.Path()).
+// For parameterized routes with high ID cardinality, prefer c.Route().Path instead.
 func FiberKeyByRoute() func(c *gofiber.Ctx) string {
 	return func(c *gofiber.Ctx) string {
 		return c.Method() + ":" + c.Path()
 	}
 }
 
-// FiberKeyByIPAndRoute returns a key extractor combining IP and route.
+// FiberKeyByIPAndRoute returns a key extractor combining client IP, HTTP method, and raw request path (c.Path()).
+// For parameterized routes with high ID cardinality, prefer c.Route().Path instead.
 func FiberKeyByIPAndRoute() func(c *gofiber.Ctx) string {
 	return func(c *gofiber.Ctx) string {
 		return c.IP() + ":" + c.Method() + ":" + c.Path()

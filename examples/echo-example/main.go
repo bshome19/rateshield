@@ -16,6 +16,12 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	// Create store
 	memStore := store.NewMemory()
 
@@ -26,8 +32,10 @@ func main() {
 		Store:  memStore,
 	})
 	if err != nil {
-		log.Fatalf("Failed to create limiter: %v", err)
+		_ = memStore.Close()
+		return fmt.Errorf("failed to create limiter: %w", err)
 	}
+	defer func() { _ = memStore.Close() }()
 
 	// Create Echo instance
 	e := echo.New()
@@ -57,11 +65,14 @@ func main() {
 	})
 
 	// API group with per-user rate limiting
-	apiLimiter, _ := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
 		Rate:     5,
 		Capacity: 10,
 		Store:    memStore,
 	})
+	if err != nil {
+		return fmt.Errorf("failed to create API limiter: %w", err)
+	}
 
 	api := e.Group("/api")
 	api.Use(recho.Echo(recho.EchoConfig{
@@ -101,7 +112,7 @@ func main() {
 		fmt.Printf("⚠️  Port %s is in use, finding available port...\n", port)
 		listener, err = net.Listen("tcp", ":0")
 		if err != nil {
-			log.Fatalf("Failed to find available port: %v", err)
+			return fmt.Errorf("failed to find available port: %w", err)
 		}
 	}
 
@@ -117,9 +128,11 @@ func main() {
 	fmt.Println("Press Ctrl+C to stop the server")
 	fmt.Println()
 
-	// Start server with the listener
+	// Start server with the listener and explicit ReadHeaderTimeout.
+	e.Server.ReadHeaderTimeout = 5 * time.Second
 	e.Listener = listener
 	if err := e.Start(""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("Server failed: %v", err)
+		return fmt.Errorf("server failed: %w", err)
 	}
+	return nil
 }

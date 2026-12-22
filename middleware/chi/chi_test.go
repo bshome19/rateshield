@@ -59,9 +59,10 @@ func TestChiMiddleware(t *testing.T) {
 
 func TestChiKeyExtractorsAndOptions(t *testing.T) {
 	paramExtractor := rchi.ChiKeyByURLParam("user_id")
-	req := httptest.NewRequestWithContext(t.Context(), "GET", "/users/123?user_id=123", nil)
-	if got := paramExtractor(req); got != "123" {
-		t.Errorf("expected param 123, got %q", got)
+	// Query parameter fallback is disabled by default to prevent cache-busting bypasses.
+	qReq := httptest.NewRequestWithContext(t.Context(), "GET", "/users?user_id=spoof", nil)
+	if got := paramExtractor(qReq); got != "" {
+		t.Errorf("expected empty key without Chi route param, got %q", got)
 	}
 
 	memStore := store.NewMemory()
@@ -72,17 +73,30 @@ func TestChiKeyExtractorsAndOptions(t *testing.T) {
 		Store:  memStore,
 	})
 
+	var extracted string
 	r := chiv5.NewRouter()
 	r.Use(rchi.ChiRateLimit(limiter,
 		rchi.WithChiKeyExtractor(func(r *http.Request) string { return "test-ip" }),
 		rchi.WithChiErrorHandler(middleware.DefaultErrorHandler),
+		rchi.WithChiFailStrategy(middleware.Config{}.FailStrategy),
 		rchi.WithChiSkip(func(r *http.Request) bool { return r.URL.Path == "/health" }),
 	))
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.Get("/users/{user_id}", func(w http.ResponseWriter, r *http.Request) {
+		extracted = paramExtractor(r)
+		w.WriteHeader(http.StatusOK)
+	})
 	rec := httptest.NewRecorder()
 	hReq := httptest.NewRequestWithContext(t.Context(), "GET", "/health", nil)
 	r.ServeHTTP(rec, hReq)
 	if rec.Code != http.StatusOK {
 		t.Errorf("Chi skip failed")
+	}
+
+	uRec := httptest.NewRecorder()
+	uReq := httptest.NewRequestWithContext(t.Context(), "GET", "/users/123?user_id=999", nil)
+	r.ServeHTTP(uRec, uReq)
+	if extracted != "123" {
+		t.Errorf("expected Chi route param 123 (ignoring query 999), got %q", extracted)
 	}
 }

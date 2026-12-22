@@ -169,3 +169,64 @@ func TestBreaker_ReleaseProbe(t *testing.T) {
 		t.Fatalf("expected state CLOSED after successful retry probe, got %v", cb.State())
 	}
 }
+
+func TestBreaker_HalfOpenABAGenerationSafety(t *testing.T) {
+	cb := New(Config{
+		FailureThreshold: 1,
+		SuccessThreshold: 1,
+		Cooldown:         10 * time.Millisecond,
+	})
+
+	// Enter half-open cycle 1 and capture stale generation.
+	cb.ReportFailure()
+	time.Sleep(15 * time.Millisecond)
+	allowed1, gen1 := cb.AllowWithGeneration()
+	if !allowed1 {
+		t.Fatal("expected cycle 1 probe to be admitted")
+	}
+
+	// Reset and enter a brand-new half-open cycle 2.
+	cb.Reset()
+	cb.ReportFailure()
+	time.Sleep(15 * time.Millisecond)
+	allowed2, gen2 := cb.AllowWithGeneration()
+	if !allowed2 || gen2 == gen1 {
+		t.Fatalf("expected new half-open cycle generation (allowed=%v gen1=%d gen2=%d)", allowed2, gen1, gen2)
+	}
+
+	// Delayed ReportSuccessGen / ReleaseProbeGen / ReportFailureGen from stale cycle 1 must be ignored.
+	cb.ReportSuccessGen(gen1)
+	if cb.State() != StateHalfOpen {
+		t.Fatalf("stale ReportSuccessGen must not close newer half-open cycle, got %v", cb.State())
+	}
+	cb.ReleaseProbeGen(gen1)
+	if again, _ := cb.AllowWithGeneration(); again {
+		t.Fatal("stale ReleaseProbeGen must not release newer half-open cycle's probe slot")
+	}
+	cb.ReportFailureGen(gen1)
+	if cb.State() != StateHalfOpen {
+		t.Fatalf("stale ReportFailureGen must not trip newer half-open cycle, got %v", cb.State())
+	}
+
+	// Concurrent stale completions must remain race-free and keep cycle 2 intact.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cb.ReportSuccessGen(gen1)
+			cb.ReleaseProbeGen(gen1)
+			cb.ReportFailureGen(gen1)
+		}()
+	}
+	wg.Wait()
+	if cb.State() != StateHalfOpen {
+		t.Fatalf("expected cycle 2 to remain HALF_OPEN, got %v", cb.State())
+	}
+
+	// Valid completion from cycle 2 closes cleanly.
+	cb.ReportSuccessGen(gen2)
+	if cb.State() != StateClosed {
+		t.Fatalf("expected cycle 2 ReportSuccessGen to close breaker, got %v", cb.State())
+	}
+}

@@ -17,6 +17,7 @@ type EchoConfig struct {
 
 	// KeyExtractor extracts the rate limit key from the request.
 	// Defaults to rateshield.KeyByIP(c.Request()) (direct RemoteAddr) if not provided.
+	// Returning an empty string ("") skips rate limiting for that request.
 	KeyExtractor func(c labstackecho.Context) string
 
 	// ErrorHandler is called when rate limit is exceeded.
@@ -45,14 +46,9 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 	if cfg.ErrorHandler == nil {
 		cfg.ErrorHandler = defaultEchoErrorHandler
 	}
-	skipper := cfg.Skip
-	if skipper == nil {
-		skipper = cfg.Skipper
-	}
-
 	return func(next labstackecho.HandlerFunc) labstackecho.HandlerFunc {
 		return func(c labstackecho.Context) error {
-			if skipper != nil && skipper(c) {
+			if (cfg.Skip != nil && cfg.Skip(c)) || (cfg.Skipper != nil && cfg.Skipper(c)) {
 				return next(c)
 			}
 
@@ -72,6 +68,8 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 			middleware.SetRateLimitHeadersValue(c.Response().Writer, result)
 
 			if !result.Allowed {
+				var numBuf [20]byte
+				c.Response().Header().Set("Retry-After", string(strconv.AppendInt(numBuf[:0], middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter), 10)))
 				resCopy := result
 				return cfg.ErrorHandler(c, &resCopy)
 			}
@@ -83,11 +81,11 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 
 func defaultEchoErrorHandler(c labstackecho.Context, result *rateshield.Result) error {
 	retryAfterSec := middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter)
-	c.Response().Header().Set("Retry-After", strconv.FormatInt(retryAfterSec, 10))
-	return c.JSON(http.StatusTooManyRequests, map[string]interface{}{
-		"error":       "rate limit exceeded",
-		"retry_after": retryAfterSec,
-	})
+	var bodyBuf [64]byte
+	body := append(bodyBuf[:0], `{"error":"rate limit exceeded","retry_after":`...)
+	body = strconv.AppendInt(body, retryAfterSec, 10)
+	body = append(body, '}')
+	return c.JSONBlob(http.StatusTooManyRequests, body)
 }
 
 // EchoSimple is a simplified Echo middleware that uses sensible defaults.
@@ -97,10 +95,11 @@ func EchoSimple(limiter rateshield.Limiter) labstackecho.MiddlewareFunc {
 	})
 }
 
-// EchoKeyByIP returns a key extractor that uses the client IP.
+// EchoKeyByIP returns a spoof-resistant key extractor using direct RemoteAddr
+// via rateshield.KeyByIP. Behind a reverse proxy, use rateshield.NewTrustedIPExtractor instead.
 func EchoKeyByIP() func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
-		return c.RealIP()
+		return rateshield.KeyByIP(c.Request())
 	}
 }
 
@@ -111,26 +110,29 @@ func EchoKeyByHeader(header string) func(c labstackecho.Context) string {
 	}
 }
 
-// EchoKeyByPath returns a key extractor that uses the request path.
+// EchoKeyByPath returns a key extractor using the HTTP method and Echo's route template (c.Path()).
 func EchoKeyByPath() func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
 		return c.Request().Method + ":" + c.Path()
 	}
 }
 
-// EchoKeyByIPAndPath returns a key extractor combining IP and path.
+// EchoKeyByIPAndPath returns a key extractor combining direct RemoteAddr (via rateshield.KeyByIP),
+// HTTP method, and Echo's route template (c.Path()). Behind a reverse proxy, configure
+// rateshield.NewTrustedIPExtractor instead.
 func EchoKeyByIPAndPath() func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
-		return c.RealIP() + ":" + c.Request().Method + ":" + c.Path()
+		return rateshield.KeyByIP(c.Request()) + ":" + c.Request().Method + ":" + c.Path()
 	}
 }
 
-// EchoKeyByUserID returns a key extractor using user ID from header.
+// EchoKeyByUserID returns a key extractor using user ID from header, falling back to
+// direct RemoteAddr (via rateshield.KeyByIP) when the header is absent.
 func EchoKeyByUserID(header string) func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
 		userID := c.Request().Header.Get(header)
 		if userID == "" {
-			return c.RealIP()
+			return rateshield.KeyByIP(c.Request())
 		}
 		return "user:" + userID
 	}
