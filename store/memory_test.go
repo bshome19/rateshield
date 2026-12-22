@@ -576,8 +576,15 @@ func TestMemory_HardeningRegressions(t *testing.T) {
 	}
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		res, err := m.AllowTokenBucket(ctx, "badrate", bad, 2, 1, time.Second)
-		if err != nil || math.IsNaN(float64(res.Remaining)) || res.RetryAfter < 0 {
+		if err != nil || res.Remaining < 0 || res.RetryAfter < 0 {
 			t.Fatalf("bad rate %v caused invalid result: res=%+v err=%v", bad, res, err)
+		}
+		sh := m.getShard("badrate")
+		sh.mu.Lock()
+		tok := sh.data["badrate"].tokens
+		sh.mu.Unlock()
+		if math.IsNaN(tok) || math.IsInf(tok, 0) {
+			t.Fatalf("bad rate %v poisoned stored tokens: %v", bad, tok)
 		}
 	}
 
