@@ -29,7 +29,7 @@ func TestFiberMiddleware(t *testing.T) {
 	})
 
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest("GET", "/test", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
 		req.RemoteAddr = "10.0.0.2:1234"
 		resp, err := app.Test(req)
 		if err != nil {
@@ -41,7 +41,7 @@ func TestFiberMiddleware(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest("GET", "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
 	req.RemoteAddr = "10.0.0.2:1234"
 	resp, err := app.Test(req)
 	if err != nil {

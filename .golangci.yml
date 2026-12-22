@@ -20,9 +20,6 @@ linters:
     - staticcheck
     - unused
   settings:
-    gocritic:
-      disabled-checks:
-        - hugeParam # Preserve value-config struct ergonomics (e.g., New(Config{...})).
     revive:
       rules:
         - name: blank-imports

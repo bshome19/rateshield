@@ -244,7 +244,8 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 
 	now := time.Now()
 	e, ok := s.data[key]
-	if !ok || now.After(e.expiresAt) {
+	switch {
+	case !ok || now.After(e.expiresAt):
 		if !ok {
 			m.ensureCapacityLocked(s, now)
 		}
@@ -253,10 +254,10 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 			lastUpd: now,
 		}
 		s.data[key] = e
-	} else if e.lastUpd.IsZero() {
+	case e.lastUpd.IsZero():
 		e.tokens = float64(capacity)
 		e.lastUpd = now
-	} else {
+	default:
 		elapsed := now.Sub(e.lastUpd).Seconds()
 		if elapsed > 0 {
 			e.tokens += elapsed * rate

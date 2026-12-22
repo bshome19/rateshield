@@ -29,7 +29,7 @@ func TestEchoMiddleware(t *testing.T) {
 	})
 
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest("GET", "/test", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
 		req.RemoteAddr = "10.0.0.3:1234"
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, req)
@@ -38,7 +38,7 @@ func TestEchoMiddleware(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest("GET", "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
 	req.RemoteAddr = "10.0.0.3:1234"
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)

@@ -340,7 +340,7 @@ func TestErrors_Unique(t *testing.T) {
 
 	for i := 0; i < len(errs); i++ {
 		for j := i + 1; j < len(errs); j++ {
-			if errs[i] == errs[j] {
+			if errors.Is(errs[i], errs[j]) {
 				t.Errorf("Errors at index %d and %d should be different", i, j)
 			}
 			if errs[i].Error() == errs[j].Error() {

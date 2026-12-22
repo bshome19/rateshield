@@ -56,7 +56,7 @@ func TestKeyByIP(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest("GET", "/", nil)
+			req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 			req.RemoteAddr = tt.remoteAddr
 			if tt.xForwardedFor != "" {
 				req.Header.Set("X-Forwarded-For", tt.xForwardedFor)
@@ -102,7 +102,7 @@ func TestKeyByEndpoint(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(tt.method, tt.path, nil)
+			req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, nil)
 			key := KeyByEndpoint(req)
 			if key != tt.expectedKey {
 				t.Errorf("KeyByEndpoint() = %q, want %q", key, tt.expectedKey)
@@ -112,7 +112,7 @@ func TestKeyByEndpoint(t *testing.T) {
 }
 
 func TestKeyByHeader(t *testing.T) {
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.Header.Set("X-API-Key", "my-api-key-123")
 	req.Header.Set("Authorization", "Bearer token123")
 
@@ -136,7 +136,7 @@ func TestKeyByHeader(t *testing.T) {
 }
 
 func TestKeyByIPAndEndpoint(t *testing.T) {
-	req := httptest.NewRequest("POST", "/api/data", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "POST", "/api/data", nil)
 	req.RemoteAddr = "192.168.1.100:54321"
 
 	key := KeyByIPAndEndpoint(req)
@@ -169,7 +169,7 @@ func TestKeyByUserID(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest("GET", "/", nil)
+			req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 			req.RemoteAddr = tt.remoteAddr
 			if tt.headerValue != "" {
 				req.Header.Set("X-User-ID", tt.headerValue)
@@ -185,7 +185,7 @@ func TestKeyByUserID(t *testing.T) {
 }
 
 func TestKeyByUserAndEndpoint(t *testing.T) {
-	req := httptest.NewRequest("GET", "/api/profile", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/api/profile", nil)
 	req.RemoteAddr = "10.0.0.1:12345"
 	req.Header.Set("X-User-ID", "john123")
 
@@ -197,7 +197,7 @@ func TestKeyByUserAndEndpoint(t *testing.T) {
 	}
 
 	// Without user ID
-	req2 := httptest.NewRequest("GET", "/api/profile", nil)
+	req2 := httptest.NewRequestWithContext(t.Context(), "GET", "/api/profile", nil)
 	req2.RemoteAddr = "10.0.0.1:12345"
 
 	key = extractor(req2)
@@ -217,7 +217,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 	}
 
 	// Spoofed XFF from untrusted direct client must be ignored
-	directSpoof := httptest.NewRequest("GET", "/", nil)
+	directSpoof := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	directSpoof.RemoteAddr = "203.0.113.50:4444"
 	directSpoof.Header.Set("X-Forwarded-For", "9.9.9.9, 8.8.8.8")
 	if got := ext(directSpoof); got != "203.0.113.50" {
@@ -225,7 +225,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 	}
 
 	// Attacker spoofed prefix behind trusted Render/ALB proxy -> picks rightmost untrusted IP
-	proxied := httptest.NewRequest("GET", "/", nil)
+	proxied := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	proxied.RemoteAddr = "10.1.2.3:8080"
 	proxied.Header.Set("X-Forwarded-For", "9.9.9.9, 198.51.100.77, 10.0.0.5")
 	if got := ext(proxied); got != "198.51.100.77" {
@@ -233,7 +233,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 	}
 
 	// Garbage XFF header falls back to RemoteAddr
-	garbage := httptest.NewRequest("GET", "/", nil)
+	garbage := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	garbage.RemoteAddr = "10.1.2.3:8080"
 	garbage.Header.Set("X-Forwarded-For", "not-an-ip")
 	if got := ext(garbage); got != "10.1.2.3" {
@@ -242,7 +242,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 
 	// 2. TrustedHops=1 mode (single PaaS edge proxy)
 	hopsExt := KeyByTrustedHops(1)
-	edgeReq := httptest.NewRequest("GET", "/", nil)
+	edgeReq := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	edgeReq.RemoteAddr = "100.64.0.1:9000"
 	edgeReq.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.88")
 	if got := hopsExt(edgeReq); got != "198.51.100.88" {
@@ -262,7 +262,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTrustedIPExtractor IPv6 failed: %v", err)
 	}
-	v6Req := httptest.NewRequest("GET", "/", nil)
+	v6Req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	v6Req.RemoteAddr = "10.0.0.5:8080"
 	v6Req.Header.Set("X-Forwarded-For", "2001:db8:abcd:1234:5678::99")
 	if got := v6Ext(v6Req); got != "2001:db8:abcd:1234::/64" {
@@ -270,7 +270,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 	}
 
 	// IPv4 remains unmasked when IPv6PrefixBits is set
-	v4Req := httptest.NewRequest("GET", "/", nil)
+	v4Req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	v4Req.RemoteAddr = "10.0.0.5:8080"
 	v4Req.Header.Set("X-Forwarded-For", "198.51.100.42")
 	if got := v6Ext(v4Req); got != "198.51.100.42" {
@@ -279,7 +279,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 
 	// KeyByIPv6Prefix helper
 	masked := KeyByIPv6Prefix(64, KeyByIP)
-	directV6 := httptest.NewRequest("GET", "/", nil)
+	directV6 := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	directV6.RemoteAddr = "[2001:db8:1111:2222::abcd]:9000"
 	if got := masked(directV6); got != "2001:db8:1111:2222::/64" {
 		t.Errorf("KeyByIPv6Prefix(64) got %q, want 2001:db8:1111:2222::/64", got)
@@ -291,7 +291,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 	}
 
 	// IPv4-mapped IPv6 address must unmap before masking (must NOT collapse into ::/64)
-	mappedReq := httptest.NewRequest("GET", "/", nil)
+	mappedReq := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	mappedReq.RemoteAddr = "10.0.0.5:8080"
 	mappedReq.Header.Set("X-Forwarded-For", "::ffff:192.0.2.1")
 	if got := v6Ext(mappedReq); got != "192.0.2.1" {
@@ -302,7 +302,7 @@ func TestTrustedIPExtractor_AntiSpoofing(t *testing.T) {
 	}
 
 	// Multiple X-Forwarded-For header lines joined safely (multi-header smuggling resistance)
-	multiHdr := httptest.NewRequest("GET", "/", nil)
+	multiHdr := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	multiHdr.RemoteAddr = "10.0.0.5:8080"
 	multiHdr.Header.Add("X-Forwarded-For", "9.9.9.9")
 	multiHdr.Header.Add("X-Forwarded-For", "198.51.100.77, 10.0.0.9")
@@ -329,7 +329,7 @@ func FuzzKeyExtractor(f *testing.F) {
 	hopsExt := KeyByTrustedHops(1)
 
 	f.Fuzz(func(t *testing.T, remoteAddr, xff, xri string, prefixBits int) {
-		req := httptest.NewRequest("GET", "/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 		req.RemoteAddr = remoteAddr
 		if xff != "" {
 			req.Header.Set("X-Forwarded-For", xff)
