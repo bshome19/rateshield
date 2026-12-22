@@ -13,6 +13,7 @@ import (
 	"github.com/bshome19/rateshield/algorithms"
 	"github.com/bshome19/rateshield/middleware"
 	"github.com/bshome19/rateshield/store"
+	rstore "github.com/bshome19/rateshield/store/redis"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -72,7 +73,7 @@ func main() {
 		fmt.Println("✅ Connected to Redis at", redisURL)
 		storeName = "Redis"
 
-		redisStore, err := store.NewRedis(store.RedisConfig{
+		redisStore, err := rstore.New(rstore.Config{
 			Client: rdb,
 			Prefix: "rateshield:demo:",
 		})

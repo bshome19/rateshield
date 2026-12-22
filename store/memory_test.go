@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestNewMemory(t *testing.T) {
@@ -527,4 +529,101 @@ func TestMemory_BoundedMaxEntries(t *testing.T) {
 	if totalStored > 128 {
 		t.Fatalf("expected bounded entries <= 128, got %d", totalStored)
 	}
+}
+
+func TestMemory_ShardCacheLinePadding(t *testing.T) {
+	if got := unsafe.Sizeof(shard{}); got != 64 {
+		t.Fatalf("expected shard size to equal 64 bytes (single cache line), got %d", got)
+	}
+}
+
+func TestMemory_Int64OverflowProtection(t *testing.T) {
+	m := NewMemory()
+	defer func() { _ = m.Close() }()
+
+	ctx := context.Background()
+
+	// Seed count = 1, then request math.MaxInt64: must NOT overflow int64 to negative and allow.
+	if res, err := m.AllowFixedWindow(ctx, "fw_ovf", 10, time.Minute, 1, time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("seed AllowFixedWindow failed: res=%+v err=%v", res, err)
+	}
+	if res, err := m.AllowFixedWindow(ctx, "fw_ovf", 10, time.Minute, math.MaxInt64, time.Minute); err != nil || res.Allowed {
+		t.Fatalf("expected MaxInt64 cost to be denied in fixed window, got res=%+v err=%v", res, err)
+	}
+
+	if res, err := m.AllowSlidingWindowCounter(ctx, "swc_ovf", 10, time.Minute, 1, time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("seed AllowSlidingWindowCounter failed: res=%+v err=%v", res, err)
+	}
+	if res, err := m.AllowSlidingWindowCounter(ctx, "swc_ovf", 10, time.Minute, math.MaxInt64, time.Minute); err != nil || res.Allowed {
+		t.Fatalf("expected MaxInt64 cost to be denied in sliding window counter, got res=%+v err=%v", res, err)
+	}
+
+	if res, err := m.AllowSlidingWindowLog(ctx, "swl_ovf", 10, time.Minute, 1, time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("seed AllowSlidingWindowLog failed: res=%+v err=%v", res, err)
+	}
+	if res, err := m.AllowSlidingWindowLog(ctx, "swl_ovf", 10, time.Minute, math.MaxInt64, time.Minute); err != nil || res.Allowed {
+		t.Fatalf("expected MaxInt64 cost to be denied in sliding window log, got res=%+v err=%v", res, err)
+	}
+}
+
+func FuzzMemoryStore(f *testing.F) {
+	f.Add("user:1", int64(1), int64(5), int64(1000), int64(2000))
+	f.Add("", int64(0), int64(0), int64(0), int64(-10))
+	f.Add("hot-key", int64(math.MaxInt64), int64(10), int64(-500), int64(500))
+	f.Add("tenant:{42}", int64(2), int64(1), int64(0), int64(0))
+
+	m := NewMemoryWithConfig(MemoryConfig{
+		CleanupInterval: time.Minute,
+		MaxEntries:      64,
+	})
+	defer func() { _ = m.Close() }()
+
+	ctx := context.Background()
+	f.Fuzz(func(t *testing.T, key string, n, limit, windowMs, ttlMs int64) {
+		if n <= 0 || limit <= 0 {
+			return
+		}
+		if windowMs > 86400_000 {
+			windowMs = 86400_000
+		}
+		if ttlMs > 86400_000 {
+			ttlMs = 86400_000
+		}
+		window := time.Duration(windowMs) * time.Millisecond
+		ttl := time.Duration(ttlMs) * time.Millisecond
+
+		tbRes, err := m.AllowTokenBucket(ctx, key, 10, limit, n, ttl)
+		if err != nil {
+			t.Fatalf("AllowTokenBucket err: %v", err)
+		}
+		if tbRes.Remaining < 0 || tbRes.RetryAfter < 0 {
+			t.Fatalf("invalid TB result: %+v", tbRes)
+		}
+
+		fwRes, err := m.AllowFixedWindow(ctx, key, limit, window, n, ttl)
+		if err != nil {
+			t.Fatalf("AllowFixedWindow err: %v", err)
+		}
+		if fwRes.Remaining < 0 || fwRes.RetryAfter < 0 {
+			t.Fatalf("invalid FW result: %+v", fwRes)
+		}
+
+		swcRes, err := m.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
+		if err != nil {
+			t.Fatalf("AllowSlidingWindowCounter err: %v", err)
+		}
+		if swcRes.Remaining < 0 || swcRes.RetryAfter < 0 {
+			t.Fatalf("invalid SWC result: %+v", swcRes)
+		}
+
+		if n <= 1000 {
+			swlRes, err := m.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
+			if err != nil {
+				t.Fatalf("AllowSlidingWindowLog err: %v", err)
+			}
+			if swlRes.Remaining < 0 || swlRes.RetryAfter < 0 {
+				t.Fatalf("invalid SWL result: %+v", swlRes)
+			}
+		}
+	})
 }

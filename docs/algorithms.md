@@ -117,3 +117,11 @@ limiter, err := rateshield.New(
 | **Sliding Window Counter** | Smooth decay | ~99.9% | $O(1)$ | $O(1)$ | Microservices, High-QPS Endpoints |
 | **Fixed Window** | Spike at boundary | Exact per window | $O(1)$ | $O(1)$ | Tier Quotas (Daily/Monthly) |
 | **Sliding Window Log** | Zero burst | 100% exact | $O(N)$ | $O(\log N)$ | Auditing, High-Security Endpoints |
+
+---
+
+## Implementation Notes
+
+- **Sub-millisecond durations:** Window durations below `1ms` are clamped to `1ms` in both in-memory and Redis stores to avoid divide-by-zero errors.
+- **Distributed time:** The `github.com/bshome19/rateshield/store/redis` sub-module derives timestamps from Redis `TIME` (in Unix milliseconds, safely within Lua 5.1 IEEE-754 double precision) and wraps keys in `{hash_tag}` for Redis Cluster safety.
+- **Weighted cost & dynamic quotas:** All algorithms support `AllowN(ctx, key, n)` / `AllowNFast(ctx, key, n)` and dynamic per-key overrides via `PolicyResolver`. Avoid changing `Window` mid-flight for the same key on Fixed Window or Sliding Window Counter, as bucket numbering (`windowNum`) shifts.

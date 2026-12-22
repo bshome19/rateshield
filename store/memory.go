@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	numShards = 64
-	offset64  = 14695981039346656037
-	prime64   = 1099511628211
+	numShards       = 64
+	evictSampleSize = 32
+	offset64        = 14695981039346656037
+	prime64         = 1099511628211
 )
 
 func fnv1a(key string) uint64 {
@@ -27,7 +28,9 @@ type MemoryConfig struct {
 	CleanupInterval time.Duration
 
 	// MaxEntries optionally caps total retained keys across all 64 shards (<= 0 means unlimited).
-	// When full, expired keys are evicted first, followed by earliest-expiring keys.
+	// Because capacity is split evenly with a floor of 1 entry per shard, values in 1..63 enforce
+	// an effective cap of 64 entries. When full, up to 32 sampled entries are inspected in O(1):
+	// expired keys are reclaimed first, followed by the earliest-expiring sampled key.
 	MaxEntries int
 }
 
@@ -38,6 +41,7 @@ type Memory struct {
 	cleanupInterval time.Duration
 	closeCh         chan struct{}
 	closeOnce       sync.Once
+	cleanupWG       sync.WaitGroup
 }
 
 type shard struct {
@@ -87,36 +91,44 @@ func NewMemoryWithConfig(cfg MemoryConfig) *Memory {
 		}
 	}
 
+	m.cleanupWG.Add(1)
 	go m.cleanup()
 
 	return m
 }
 
+// ensureCapacityLocked enforces the per-shard cap in O(1) using Redis-style
+// randomized sampling (relying on Go's randomized map iteration order).
 func (m *Memory) ensureCapacityLocked(s *shard, now time.Time) {
 	if m.maxPerShard <= 0 || len(s.data) < m.maxPerShard {
 		return
 	}
-	// 1. Reclaim already-expired entries first.
+
+	var oldestKey string
+	var oldestExpiry time.Time
+	hasOldest := false
+	checked := 0
+	evictedExpired := false
+
 	for k, entry := range s.data {
 		if now.After(entry.expiresAt) {
 			delete(s.data, k)
-		}
-	}
-	if len(s.data) < m.maxPerShard {
-		return
-	}
-	// 2. Evict entry closest to expiration when all slots remain active.
-	var oldestKey string
-	var oldestExpiry time.Time
-	first := true
-	for k, entry := range s.data {
-		if first || entry.expiresAt.Before(oldestExpiry) {
+			evictedExpired = true
+		} else if !hasOldest || entry.expiresAt.Before(oldestExpiry) {
 			oldestKey = k
 			oldestExpiry = entry.expiresAt
-			first = false
+			hasOldest = true
+		}
+		checked++
+		if checked >= evictSampleSize {
+			break
 		}
 	}
-	if !first {
+
+	if evictedExpired || len(s.data) < m.maxPerShard {
+		return
+	}
+	if hasOldest {
 		delete(s.data, oldestKey)
 	}
 }
@@ -212,10 +224,12 @@ func (m *Memory) Reset(ctx context.Context, key string) error {
 	return nil
 }
 
-// Close stops the cleanup goroutine.
+// Close stops the cleanup goroutine and waits for it to exit.
+// Concurrent callers block in sync.Once.Do until shutdown completes.
 func (m *Memory) Close() error {
 	m.closeOnce.Do(func() {
 		close(m.closeCh)
+		m.cleanupWG.Wait()
 	})
 	return nil
 }
@@ -230,7 +244,8 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 
 	now := time.Now()
 	e, ok := s.data[key]
-	if !ok || now.After(e.expiresAt) {
+	switch {
+	case !ok || now.After(e.expiresAt):
 		if !ok {
 			m.ensureCapacityLocked(s, now)
 		}
@@ -239,10 +254,10 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 			lastUpd: now,
 		}
 		s.data[key] = e
-	} else if e.lastUpd.IsZero() {
+	case e.lastUpd.IsZero():
 		e.tokens = float64(capacity)
 		e.lastUpd = now
-	} else {
+	default:
 		elapsed := now.Sub(e.lastUpd).Seconds()
 		if elapsed > 0 {
 			e.tokens += elapsed * rate
@@ -340,7 +355,7 @@ func (m *Memory) AllowFixedWindow(ctx context.Context, key string, limit int64, 
 	}
 	e.expiresAt = expiry
 
-	allowed := (e.count + n) <= limit
+	allowed := n <= limit && e.count <= limit-n
 	if allowed {
 		e.count += n
 	}
@@ -422,7 +437,7 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 	}
 
 	estimatedCount := int64(float64(e.prevCount)*weight + float64(e.count))
-	allowed := (estimatedCount + n) <= limit
+	allowed := n <= limit && estimatedCount <= limit-n
 	if allowed {
 		e.count += n
 		estimatedCount += n
@@ -450,6 +465,7 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 }
 
 // AllowSlidingWindowLog performs an atomic sliding window log evaluation.
+// Note: a very large single request cost n appends n timestamps under the shard lock.
 func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return EvalResult{}, err
@@ -492,7 +508,7 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 	}
 
 	currentCount := int64(len(e.requests))
-	allowed := (currentCount + n) <= limit
+	allowed := n <= limit && currentCount <= limit-n
 
 	if allowed {
 		for i := int64(0); i < n; i++ {
@@ -511,9 +527,12 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 	if len(e.requests) > 0 {
 		resetAt = e.requests[len(e.requests)-1].Add(window)
 		if !allowed {
-			neededToExpire := int((currentCount + n) - limit)
-			if neededToExpire <= 0 {
-				neededToExpire = 1
+			var neededToExpire int
+			if n > limit {
+				neededToExpire = len(e.requests) + 1
+			} else {
+				// Since !allowed and n <= limit, 1 <= currentCount-(limit-n) <= len(e.requests).
+				neededToExpire = int(currentCount - (limit - n))
 			}
 			if neededToExpire <= len(e.requests) {
 				retryAfter = e.requests[neededToExpire-1].Add(window).Sub(now)
@@ -537,6 +556,7 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 }
 
 func (m *Memory) cleanup() {
+	defer m.cleanupWG.Done()
 	ticker := time.NewTicker(m.cleanupInterval)
 	defer ticker.Stop()
 

@@ -13,6 +13,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GO_MODULES: ". store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e examples"
+  TEST_MODULES: ". store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e"
+
 jobs:
   lint:
     name: Code Quality & Security Scan
@@ -28,26 +32,40 @@ jobs:
           go-version: 'stable'
           cache: true
 
-      - name: Verify Go Module & Format
+      - name: Verify Go Modules, Format, Vet & Build
         run: |
-          go mod verify
           if [ -n "$(gofmt -l .)" ]; then
             echo "The following files are not formatted properly:"
             gofmt -l .
             exit 1
           fi
-          go vet ./...
-          go build ./...
+          for mod in $GO_MODULES; do
+            echo "==> Checking module: $mod"
+            (cd "$mod" && go mod verify && go vet ./... && go build ./...)
+          done
 
       - name: Run Vulnerability Check (govulncheck)
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./...
+          for mod in $GO_MODULES; do
+            echo "==> govulncheck: $mod"
+            (cd "$mod" && govulncheck ./...)
+          done
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v7
         with:
           version: v2.15.0
+          only-new-issues: false
+          args: --config=.golangci.yml
+          working-directory: .
+
+      - name: Run golangci-lint (sub-modules)
+        run: |
+          for mod in store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e examples; do
+            echo "==> golangci-lint: $mod"
+            (cd "$mod" && golangci-lint run --config="$GITHUB_WORKSPACE/.golangci.yml" ./...)
+          done
 
   test:
     name: Test & Coverage (Go ${{ matrix.go-version }})
@@ -71,10 +89,13 @@ jobs:
           go-version: ${{ matrix.go-version }}
           cache: true
 
-      - name: Run Unit Tests & Calculate Coverage
+      - name: Run Unit Tests & Calculate Core Coverage
         run: |
-          PACKAGES=$(go list ./... | grep -v /examples)
-          go test -v -race -coverprofile=coverage.out -covermode=atomic $PACKAGES
+          go test -v -race -shuffle=on -coverprofile=coverage.out -covermode=atomic ./...
+          for mod in store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e; do
+            echo "==> Testing module: $mod"
+            (cd "$mod" && go test -v -race -shuffle=on ./...)
+          done
 
       - name: Generate Coverage Report
         run: |
@@ -95,6 +116,6 @@ jobs:
           header: code-coverage-report
           message: |
             ### 📊 Rateshield Test Coverage Report
-            - **Total Code Coverage:** `${{ env.COVERAGE_PCT }}`
-            - **Race Detector:** Passed ✅
+            - **Total Core Code Coverage:** `${{ env.COVERAGE_PCT }}`
+            - **Race Detector & Shuffle:** Passed ✅
             - **Matrix Go Version:** `${{ matrix.go-version }}`

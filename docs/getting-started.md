@@ -4,8 +4,20 @@ This guide will help you integrate rateshield into your Go application.
 
 ## Installation
 
+Install the zero-dependency core module:
+
 ```bash
 go get github.com/bshome19/rateshield
+```
+
+Install optional sub-modules only if you need them:
+
+```bash
+go get github.com/bshome19/rateshield/store/redis
+go get github.com/bshome19/rateshield/middleware/gin
+go get github.com/bshome19/rateshield/middleware/fiber
+go get github.com/bshome19/rateshield/middleware/echo
+go get github.com/bshome19/rateshield/middleware/chi
 ```
 
 ## Basic Usage
@@ -15,14 +27,19 @@ go get github.com/bshome19/rateshield
 First, create a storage backend:
 
 ```go
-import "github.com/bshome19/rateshield/store"
+import (
+    "github.com/bshome19/rateshield/store"
+    rstore "github.com/bshome19/rateshield/store/redis"
+)
 
-// In-memory store (single instance)
-memStore := store.NewMemory()
+// In-memory store (bounded to prevent cardinality DoS)
+memStore := store.NewMemoryWithConfig(store.MemoryConfig{
+    MaxEntries: 100_000,
+})
 defer memStore.Close()
 
-// Redis store (distributed)
-redisStore, err := store.NewRedis(store.RedisConfig{
+// Redis store (distributed, Cluster-safe hash tags, authoritative Redis TIME)
+redisStore, err := rstore.New(rstore.Config{
     Client: redisClient,
     Prefix: "ratelimit:",
 })
@@ -33,7 +50,11 @@ redisStore, err := store.NewRedis(store.RedisConfig{
 Choose an algorithm and create a limiter:
 
 ```go
-import "github.com/bshome19/rateshield/algorithms"
+import (
+    "time"
+
+    "github.com/bshome19/rateshield/algorithms"
+)
 
 // Token Bucket: 10 req/sec, burst of 20
 limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
@@ -42,8 +63,8 @@ limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
     Store:    memStore,
 })
 
-// Sliding Window: 100 requests per minute
-limiter, err := algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
+// Sliding Window Counter: 100 requests per minute
+limiter, err := algorithms.NewSlidingWindowCounter(algorithms.SlidingWindowCounterConfig{
     Limit:  100,
     Window: time.Minute,
     Store:  memStore,
@@ -75,16 +96,38 @@ if result.Allowed {
 ### 4. Use Middleware
 
 ```go
-import "github.com/bshome19/rateshield/middleware"
+import (
+    "github.com/bshome19/rateshield"
+    "github.com/bshome19/rateshield/middleware"
+    rchi "github.com/bshome19/rateshield/middleware/chi"
+    recho "github.com/bshome19/rateshield/middleware/echo"
+    rfiber "github.com/bshome19/rateshield/middleware/fiber"
+    rgin "github.com/bshome19/rateshield/middleware/gin"
+)
 
-// For net/http
+// For net/http (behind a trusted proxy, configure NewTrustedIPExtractor;
+// use rateshield.FailClosed for auth/login/OTP/payment routes)
+extractor, _ := rateshield.NewTrustedIPExtractor(rateshield.TrustedIPConfig{
+    TrustedProxies: []string{"10.0.0.0/8"},
+    IPv6PrefixBits: 64,
+})
 handler := middleware.Stdlib(middleware.Config{
-    Limiter: limiter,
+    Limiter:      limiter,
+    KeyExtractor: extractor,
+    FailStrategy: rateshield.FailOpen,
 })(yourHandler)
 
 // For Gin
-import rgin "github.com/bshome19/rateshield/middleware/gin"
 router.Use(rgin.GinSimple(limiter))
+
+// For Fiber
+app.Use(rfiber.FiberSimple(limiter))
+
+// For Echo
+e.Use(recho.EchoSimple(limiter))
+
+// For Chi
+r.Use(rchi.ChiSimple(limiter))
 ```
 
 ## Next Steps

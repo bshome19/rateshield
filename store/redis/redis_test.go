@@ -1,0 +1,252 @@
+package redis
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/bshome19/rateshield/store"
+	goredis "github.com/redis/go-redis/v9"
+)
+
+func createTestRedisStore(t *testing.T) (*Redis, *miniredis.Miniredis) {
+	t.Helper()
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("failed to start miniredis: %v", err)
+	}
+
+	client := goredis.NewClient(&goredis.Options{
+		Addr: mr.Addr(),
+	})
+
+	redisStore, err := New(Config{
+		Client: client,
+		Prefix: "test_rateshield:",
+	})
+	if err != nil {
+		mr.Close()
+		t.Fatalf("failed to create redis store: %v", err)
+	}
+
+	return redisStore, mr
+}
+
+func TestRedisStore_BasicOperations(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	ctx := context.Background()
+	key := "user1"
+
+	// Set & Get
+	st := &store.State{Tokens: 10, LastUpdate: time.Now(), Count: 5}
+	if err := s.Set(ctx, key, st, time.Hour); err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+
+	got, err := s.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if got.Count != 5 {
+		t.Errorf("Expected count 5, got %d", got.Count)
+	}
+
+	// Increment on fresh key
+	incrKey := "user_incr"
+	cnt, err := s.Increment(ctx, incrKey, time.Hour)
+	if err != nil {
+		t.Fatalf("Increment failed: %v", err)
+	}
+	if cnt != 1 {
+		t.Errorf("Expected count 1, got %d", cnt)
+	}
+
+	// Reset
+	if err := s.Reset(ctx, key); err != nil {
+		t.Fatalf("Reset failed: %v", err)
+	}
+}
+
+func TestRedisStore_AtomicAlgorithms(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	ctx := context.Background()
+
+	// Token Bucket
+	tbRes, err := s.AllowTokenBucket(ctx, "tb_key", 10.0, 5, 1, time.Minute)
+	if err != nil {
+		t.Fatalf("AllowTokenBucket failed: %v", err)
+	}
+	if !tbRes.Allowed {
+		t.Error("Expected token bucket allowed")
+	}
+
+	// Fixed Window
+	fwRes, err := s.AllowFixedWindow(ctx, "fw_key", 5, time.Minute, 1, time.Minute)
+	if err != nil {
+		t.Fatalf("AllowFixedWindow failed: %v", err)
+	}
+	if !fwRes.Allowed {
+		t.Error("Expected fixed window allowed")
+	}
+
+	// Sliding Window Counter
+	swcRes, err := s.AllowSlidingWindowCounter(ctx, "swc_key", 5, time.Minute, 1, time.Minute)
+	if err != nil {
+		t.Fatalf("AllowSlidingWindowCounter failed: %v", err)
+	}
+	if !swcRes.Allowed {
+		t.Error("Expected sliding window counter allowed")
+	}
+
+	// Sliding Window Log with n > 1 (verifies batched INCRBY sequence generation)
+	swlRes, err := s.AllowSlidingWindowLog(ctx, "swl_key", 5, time.Minute, 3, time.Minute)
+	if err != nil {
+		t.Fatalf("AllowSlidingWindowLog failed: %v", err)
+	}
+	if !swlRes.Allowed || swlRes.Remaining != 2 {
+		t.Errorf("Expected sliding window log allowed with remaining=2, got %+v", swlRes)
+	}
+	swlDenied, err := s.AllowSlidingWindowLog(ctx, "swl_key", 5, time.Minute, 3, time.Minute)
+	if err != nil || swlDenied.Allowed {
+		t.Errorf("Expected second swl request denied, got res=%+v err=%v", swlDenied, err)
+	}
+}
+
+func TestRedisStore_ClusterHashTagsAndCollisionSafety(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	ctx := context.Background()
+	if got := s.baseKey("user:42"); got != "test_rateshield:{user:42}" {
+		t.Fatalf("expected hash-tagged key, got %q", got)
+	}
+	if got := s.baseKey(""); strings.Contains(got, "{}") || !strings.Contains(got, "{") {
+		t.Fatalf("expected non-empty hash tag for empty key, got %q", got)
+	}
+
+	k1 := s.baseKey("user:{42}")
+	k2 := s.baseKey("user:42")
+	if k1 == k2 {
+		t.Fatalf("expected braced and unbraced keys not to collide: %q == %q", k1, k2)
+	}
+	if !strings.Contains(k1, "{") || !strings.Contains(k1, "}") {
+		t.Fatalf("expected hash tag braces in %q", k1)
+	}
+
+	// Verify auxiliary keys share the exact same hash tag
+	if _, err := s.AllowSlidingWindowCounter(ctx, "tenant-a", 5, time.Minute, 1, time.Minute); err != nil {
+		t.Fatalf("AllowSlidingWindowCounter: %v", err)
+	}
+	for _, k := range mr.Keys() {
+		if !strings.HasPrefix(k, "test_rateshield:{tenant-a}") {
+			t.Errorf("expected key %q to share hash tag {tenant-a}", k)
+		}
+	}
+
+	// Reset with glob metacharacters in key must only delete that key's auxiliary keys
+	if _, err := s.AllowFixedWindow(ctx, "user:*", 5, time.Minute, 1, time.Minute); err != nil {
+		t.Fatalf("AllowFixedWindow glob key: %v", err)
+	}
+	if err := s.Reset(ctx, "user:*"); err != nil {
+		t.Fatalf("Reset glob key: %v", err)
+	}
+	for _, k := range mr.Keys() {
+		if strings.Contains(k, "user:*") {
+			t.Errorf("expected glob key %q to be deleted by Reset", k)
+		}
+	}
+	if len(mr.Keys()) == 0 {
+		t.Errorf("Reset on user:* unexpectedly deleted unrelated tenant-a keys")
+	}
+}
+
+func TestRedisStore_UsesAuthoritativeRedisTime(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	base := time.Date(2026, 1, 1, 0, 0, 10, 0, time.UTC)
+	mr.SetTime(base)
+
+	ctx := context.Background()
+	// Exhaust a 1-request/10s fixed window at Redis time t=10s.
+	res, err := s.AllowFixedWindow(ctx, "clock-skew", 1, 10*time.Second, 1, 20*time.Second)
+	if err != nil || !res.Allowed {
+		t.Fatalf("expected first request allowed, got res=%+v err=%v", res, err)
+	}
+	res, err = s.AllowFixedWindow(ctx, "clock-skew", 1, 10*time.Second, 1, 20*time.Second)
+	if err != nil || res.Allowed {
+		t.Fatalf("expected second request denied, got res=%+v err=%v", res, err)
+	}
+
+	// Advance Redis TIME into the next window (client clock does not change).
+	mr.SetTime(base.Add(12 * time.Second))
+	res, err = s.AllowFixedWindow(ctx, "clock-skew", 1, 10*time.Second, 1, 20*time.Second)
+	if err != nil || !res.Allowed {
+		t.Fatalf("expected request allowed after Redis TIME crossed window boundary, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestRedisStore_RespectsCanceledContext(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := s.AllowTokenBucket(ctx, "k", 10, 10, 1, time.Minute); err == nil {
+		t.Fatalf("expected canceled context error")
+	}
+}
+
+func TestNew_NilClient(t *testing.T) {
+	_, err := New(Config{Client: nil})
+	if err == nil {
+		t.Error("Expected error when Client is nil")
+	}
+}
+
+func TestRedisStore_IdempotentCloseAndSkipCloseClient(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer mr.Close()
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("first Close failed: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("second Close must be idempotent, got %v", err)
+	}
+
+	mr2, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis run: %v", err)
+	}
+	defer mr2.Close()
+
+	sharedClient := goredis.NewClient(&goredis.Options{Addr: mr2.Addr()})
+	defer func() { _ = sharedClient.Close() }()
+
+	sharedStore, err := New(Config{
+		Client:          sharedClient,
+		SkipCloseClient: true,
+	})
+	if err != nil {
+		t.Fatalf("New SkipCloseClient: %v", err)
+	}
+	if err := sharedStore.Close(); err != nil {
+		t.Fatalf("SkipCloseClient Close failed: %v", err)
+	}
+	if err := sharedClient.Ping(context.Background()).Err(); err != nil {
+		t.Fatalf("expected shared Redis client to remain open when SkipCloseClient=true, got %v", err)
+	}
+}

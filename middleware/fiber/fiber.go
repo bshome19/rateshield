@@ -16,7 +16,9 @@ type FiberConfig struct {
 	Limiter rateshield.Limiter
 
 	// KeyExtractor extracts the rate limit key from the request.
-	// Defaults to using client IP if not provided.
+	// Defaults to c.IP(). In Fiber, c.IP() reads RemoteAddr unless ProxyHeader is set;
+	// if you enable ProxyHeader behind a reverse proxy, also set EnableTrustedProxyCheck
+	// and TrustedProxies in fiber.Config to prevent header spoofing.
 	KeyExtractor func(c *gofiber.Ctx) string
 
 	// ErrorHandler is called when rate limit is exceeded.
@@ -53,7 +55,7 @@ func Fiber(cfg FiberConfig) gofiber.Handler {
 			return c.Next()
 		}
 
-		result, err := cfg.Limiter.Allow(c.UserContext(), key)
+		result, err := middleware.AllowRequest(c.UserContext(), cfg.Limiter, key)
 		if err != nil {
 			if cfg.FailStrategy == rateshield.FailClosed {
 				return c.Status(gofiber.StatusInternalServerError).SendString("rate limit store error")
@@ -71,8 +73,9 @@ func Fiber(cfg FiberConfig) gofiber.Handler {
 		c.Set("RateLimit-Reset", strconv.FormatInt(middleware.FormatRetryAfterSeconds(time.Until(result.ResetAt)), 10))
 
 		if !result.Allowed {
-			c.Set("Retry-After", strconv.FormatInt(middleware.FormatRetryAfterSeconds(result.RetryAfter), 10))
-			return cfg.ErrorHandler(c, result)
+			c.Set("Retry-After", strconv.FormatInt(middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter), 10))
+			resCopy := result
+			return cfg.ErrorHandler(c, &resCopy)
 		}
 
 		return c.Next()
@@ -82,7 +85,7 @@ func Fiber(cfg FiberConfig) gofiber.Handler {
 func defaultFiberErrorHandler(c *gofiber.Ctx, result *rateshield.Result) error {
 	return c.Status(gofiber.StatusTooManyRequests).JSON(gofiber.Map{
 		"error":       "rate limit exceeded",
-		"retry_after": middleware.FormatRetryAfterSeconds(result.RetryAfter),
+		"retry_after": middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter),
 	})
 }
 

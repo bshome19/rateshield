@@ -7,6 +7,30 @@ import (
 	"github.com/bshome19/rateshield/store"
 )
 
+// Policy defines dynamic per-key or per-tenant rate limit parameters.
+type Policy struct {
+	// Rate is the number of tokens added per second (TokenBucketAlgorithm).
+	Rate float64
+
+	// Capacity is the maximum burst size (TokenBucketAlgorithm).
+	Capacity int64
+
+	// Limit is the maximum requests per window (window-based algorithms).
+	Limit int64
+
+	// Window is the window duration (window-based algorithms).
+	Window time.Duration
+
+	// TTL optionally overrides state retention duration (0 uses the limiter's default TTL).
+	TTL time.Duration
+}
+
+// PolicyResolver dynamically resolves rate-limit parameters for a given key.
+// Returning ok=false falls back to the limiter's statically configured parameters.
+// Note: changing Window mid-flight for the same key shifts bucket numbering (windowNum)
+// for Fixed Window and Sliding Window Counter algorithms.
+type PolicyResolver func(key string) (policy Policy, ok bool)
+
 // ==========================================
 // Token Bucket Limiter
 // ==========================================
@@ -24,14 +48,22 @@ type TokenBucketConfig struct {
 
 	// TTL is how long to keep state in storage (default: 1 hour).
 	TTL time.Duration
+
+	// Hooks optionally receives lifecycle callbacks (allow, deny, error).
+	Hooks Hooks
+
+	// PolicyResolver optionally overrides Rate, Capacity, and TTL per key.
+	PolicyResolver PolicyResolver
 }
 
 // TokenBucket implements the token bucket rate limiting algorithm.
 type TokenBucket struct {
-	rate     float64
-	capacity int64
-	store    store.Store
-	ttl      time.Duration
+	rate           float64
+	capacity       int64
+	store          store.Store
+	ttl            time.Duration
+	hooks          Hooks
+	policyResolver PolicyResolver
 }
 
 // validateAllowArgs enforces non-empty keys and positive request costs across all limiters.
@@ -57,10 +89,12 @@ func NewTokenBucket(cfg TokenBucketConfig) (*TokenBucket, error) {
 	}
 
 	return &TokenBucket{
-		rate:     cfg.Rate,
-		capacity: cfg.Capacity,
-		store:    cfg.Store,
-		ttl:      ttl,
+		rate:           cfg.Rate,
+		capacity:       cfg.Capacity,
+		store:          cfg.Store,
+		ttl:            ttl,
+		hooks:          cfg.Hooks,
+		policyResolver: cfg.PolicyResolver,
 	}, nil
 }
 
@@ -89,18 +123,49 @@ func (tb *TokenBucket) AllowNFast(ctx context.Context, key string, n int64) (Res
 		return Result{}, err
 	}
 
-	evalRes, err := tb.store.AllowTokenBucket(ctx, key, tb.rate, tb.capacity, n, tb.ttl)
+	rate := tb.rate
+	capacity := tb.capacity
+	ttl := tb.ttl
+	if tb.policyResolver != nil {
+		if p, ok := tb.policyResolver(key); ok {
+			if p.Rate <= 0 || p.Capacity <= 0 || p.TTL < 0 {
+				return Result{}, ErrInvalidConfig
+			}
+			rate = p.Rate
+			capacity = p.Capacity
+			if p.TTL > 0 {
+				ttl = p.TTL
+			}
+		}
+	}
+
+	evalRes, err := tb.store.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
 	if err != nil {
+		if tb.hooks != nil {
+			tb.hooks.OnError(key, err)
+		}
 		return Result{}, err
 	}
 
-	return Result{
+	effectiveLimit := capacity
+	if evalRes.Limit > 0 {
+		effectiveLimit = evalRes.Limit
+	}
+	res := Result{
 		Allowed:    evalRes.Allowed,
-		Limit:      tb.capacity,
+		Limit:      effectiveLimit,
 		Remaining:  evalRes.Remaining,
 		ResetAt:    evalRes.ResetAt,
 		RetryAfter: evalRes.RetryAfter,
-	}, nil
+	}
+	if tb.hooks != nil {
+		if res.Allowed {
+			tb.hooks.OnAllow(key, res)
+		} else {
+			tb.hooks.OnDeny(key, res)
+		}
+	}
+	return res, nil
 }
 
 // Reset resets the rate limit for a key.
@@ -133,14 +198,22 @@ type FixedWindowConfig struct {
 
 	// TTL is how long to keep state in storage (default: 2x window).
 	TTL time.Duration
+
+	// Hooks optionally receives lifecycle callbacks (allow, deny, error).
+	Hooks Hooks
+
+	// PolicyResolver optionally overrides Limit, Window, and TTL per key.
+	PolicyResolver PolicyResolver
 }
 
 // FixedWindow implements the fixed window counter rate limiting algorithm.
 type FixedWindow struct {
-	limit  int64
-	window time.Duration
-	store  store.Store
-	ttl    time.Duration
+	limit          int64
+	window         time.Duration
+	store          store.Store
+	ttl            time.Duration
+	hooks          Hooks
+	policyResolver PolicyResolver
 }
 
 // NewFixedWindow creates a new FixedWindow rate limiter.
@@ -155,10 +228,12 @@ func NewFixedWindow(cfg FixedWindowConfig) (*FixedWindow, error) {
 	}
 
 	return &FixedWindow{
-		limit:  cfg.Limit,
-		window: cfg.Window,
-		store:  cfg.Store,
-		ttl:    ttl,
+		limit:          cfg.Limit,
+		window:         cfg.Window,
+		store:          cfg.Store,
+		ttl:            ttl,
+		hooks:          cfg.Hooks,
+		policyResolver: cfg.PolicyResolver,
 	}, nil
 }
 
@@ -187,18 +262,49 @@ func (fw *FixedWindow) AllowNFast(ctx context.Context, key string, n int64) (Res
 		return Result{}, err
 	}
 
-	evalRes, err := fw.store.AllowFixedWindow(ctx, key, fw.limit, fw.window, n, fw.ttl)
+	limit := fw.limit
+	window := fw.window
+	ttl := fw.ttl
+	if fw.policyResolver != nil {
+		if p, ok := fw.policyResolver(key); ok {
+			if p.Limit <= 0 || p.Window <= 0 || p.TTL < 0 {
+				return Result{}, ErrInvalidConfig
+			}
+			limit = p.Limit
+			window = p.Window
+			if p.TTL > 0 {
+				ttl = p.TTL
+			}
+		}
+	}
+
+	evalRes, err := fw.store.AllowFixedWindow(ctx, key, limit, window, n, ttl)
 	if err != nil {
+		if fw.hooks != nil {
+			fw.hooks.OnError(key, err)
+		}
 		return Result{}, err
 	}
 
-	return Result{
+	effectiveLimit := limit
+	if evalRes.Limit > 0 {
+		effectiveLimit = evalRes.Limit
+	}
+	res := Result{
 		Allowed:    evalRes.Allowed,
-		Limit:      fw.limit,
+		Limit:      effectiveLimit,
 		Remaining:  evalRes.Remaining,
 		ResetAt:    evalRes.ResetAt,
 		RetryAfter: evalRes.RetryAfter,
-	}, nil
+	}
+	if fw.hooks != nil {
+		if res.Allowed {
+			fw.hooks.OnAllow(key, res)
+		} else {
+			fw.hooks.OnDeny(key, res)
+		}
+	}
+	return res, nil
 }
 
 // Reset resets the rate limit for a key.
@@ -231,14 +337,22 @@ type SlidingWindowCounterConfig struct {
 
 	// TTL is how long to keep state in storage (default: 2x window).
 	TTL time.Duration
+
+	// Hooks optionally receives lifecycle callbacks (allow, deny, error).
+	Hooks Hooks
+
+	// PolicyResolver optionally overrides Limit, Window, and TTL per key.
+	PolicyResolver PolicyResolver
 }
 
 // SlidingWindowCounter implements the sliding window counter rate limiting algorithm.
 type SlidingWindowCounter struct {
-	limit  int64
-	window time.Duration
-	store  store.Store
-	ttl    time.Duration
+	limit          int64
+	window         time.Duration
+	store          store.Store
+	ttl            time.Duration
+	hooks          Hooks
+	policyResolver PolicyResolver
 }
 
 // NewSlidingWindowCounter creates a new SlidingWindowCounter rate limiter.
@@ -253,10 +367,12 @@ func NewSlidingWindowCounter(cfg SlidingWindowCounterConfig) (*SlidingWindowCoun
 	}
 
 	return &SlidingWindowCounter{
-		limit:  cfg.Limit,
-		window: cfg.Window,
-		store:  cfg.Store,
-		ttl:    ttl,
+		limit:          cfg.Limit,
+		window:         cfg.Window,
+		store:          cfg.Store,
+		ttl:            ttl,
+		hooks:          cfg.Hooks,
+		policyResolver: cfg.PolicyResolver,
 	}, nil
 }
 
@@ -285,18 +401,49 @@ func (swc *SlidingWindowCounter) AllowNFast(ctx context.Context, key string, n i
 		return Result{}, err
 	}
 
-	evalRes, err := swc.store.AllowSlidingWindowCounter(ctx, key, swc.limit, swc.window, n, swc.ttl)
+	limit := swc.limit
+	window := swc.window
+	ttl := swc.ttl
+	if swc.policyResolver != nil {
+		if p, ok := swc.policyResolver(key); ok {
+			if p.Limit <= 0 || p.Window <= 0 || p.TTL < 0 {
+				return Result{}, ErrInvalidConfig
+			}
+			limit = p.Limit
+			window = p.Window
+			if p.TTL > 0 {
+				ttl = p.TTL
+			}
+		}
+	}
+
+	evalRes, err := swc.store.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
 	if err != nil {
+		if swc.hooks != nil {
+			swc.hooks.OnError(key, err)
+		}
 		return Result{}, err
 	}
 
-	return Result{
+	effectiveLimit := limit
+	if evalRes.Limit > 0 {
+		effectiveLimit = evalRes.Limit
+	}
+	res := Result{
 		Allowed:    evalRes.Allowed,
-		Limit:      swc.limit,
+		Limit:      effectiveLimit,
 		Remaining:  evalRes.Remaining,
 		ResetAt:    evalRes.ResetAt,
 		RetryAfter: evalRes.RetryAfter,
-	}, nil
+	}
+	if swc.hooks != nil {
+		if res.Allowed {
+			swc.hooks.OnAllow(key, res)
+		} else {
+			swc.hooks.OnDeny(key, res)
+		}
+	}
+	return res, nil
 }
 
 // Reset resets the rate limit for a key.
@@ -329,14 +476,22 @@ type SlidingWindowConfig struct {
 
 	// TTL is how long to keep state in storage (default: 2x window).
 	TTL time.Duration
+
+	// Hooks optionally receives lifecycle callbacks (allow, deny, error).
+	Hooks Hooks
+
+	// PolicyResolver optionally overrides Limit, Window, and TTL per key.
+	PolicyResolver PolicyResolver
 }
 
 // SlidingWindow implements the sliding window log rate limiting algorithm.
 type SlidingWindow struct {
-	limit  int64
-	window time.Duration
-	store  store.Store
-	ttl    time.Duration
+	limit          int64
+	window         time.Duration
+	store          store.Store
+	ttl            time.Duration
+	hooks          Hooks
+	policyResolver PolicyResolver
 }
 
 // NewSlidingWindow creates a new SlidingWindow rate limiter.
@@ -351,10 +506,12 @@ func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
 	}
 
 	return &SlidingWindow{
-		limit:  cfg.Limit,
-		window: cfg.Window,
-		store:  cfg.Store,
-		ttl:    ttl,
+		limit:          cfg.Limit,
+		window:         cfg.Window,
+		store:          cfg.Store,
+		ttl:            ttl,
+		hooks:          cfg.Hooks,
+		policyResolver: cfg.PolicyResolver,
 	}, nil
 }
 
@@ -383,18 +540,49 @@ func (sw *SlidingWindow) AllowNFast(ctx context.Context, key string, n int64) (R
 		return Result{}, err
 	}
 
-	evalRes, err := sw.store.AllowSlidingWindowLog(ctx, key, sw.limit, sw.window, n, sw.ttl)
+	limit := sw.limit
+	window := sw.window
+	ttl := sw.ttl
+	if sw.policyResolver != nil {
+		if p, ok := sw.policyResolver(key); ok {
+			if p.Limit <= 0 || p.Window <= 0 || p.TTL < 0 {
+				return Result{}, ErrInvalidConfig
+			}
+			limit = p.Limit
+			window = p.Window
+			if p.TTL > 0 {
+				ttl = p.TTL
+			}
+		}
+	}
+
+	evalRes, err := sw.store.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
 	if err != nil {
+		if sw.hooks != nil {
+			sw.hooks.OnError(key, err)
+		}
 		return Result{}, err
 	}
 
-	return Result{
+	effectiveLimit := limit
+	if evalRes.Limit > 0 {
+		effectiveLimit = evalRes.Limit
+	}
+	res := Result{
 		Allowed:    evalRes.Allowed,
-		Limit:      sw.limit,
+		Limit:      effectiveLimit,
 		Remaining:  evalRes.Remaining,
 		ResetAt:    evalRes.ResetAt,
 		RetryAfter: evalRes.RetryAfter,
-	}, nil
+	}
+	if sw.hooks != nil {
+		if res.Allowed {
+			sw.hooks.OnAllow(key, res)
+		} else {
+			sw.hooks.OnDeny(key, res)
+		}
+	}
+	return res, nil
 }
 
 // Reset resets the rate limit for a key.

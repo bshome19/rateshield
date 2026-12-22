@@ -41,7 +41,7 @@ func TestStdlib_AllowedRequest(t *testing.T) {
 		Limiter: limiter,
 	})
 
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.RemoteAddr = "192.168.1.1:12345"
 	rr := httptest.NewRecorder()
 
@@ -69,7 +69,7 @@ func TestStdlib_RateLimitHeaders(t *testing.T) {
 		Limiter: limiter,
 	})
 
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.RemoteAddr = "192.168.1.1:12345"
 	rr := httptest.NewRecorder()
 
@@ -101,7 +101,7 @@ func TestStdlib_RateLimited(t *testing.T) {
 
 	// First 2 requests should succeed
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest("GET", "/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 		req.RemoteAddr = "192.168.1.1:12345"
 		rr := httptest.NewRecorder()
 		middleware(handler).ServeHTTP(rr, req)
@@ -112,7 +112,7 @@ func TestStdlib_RateLimited(t *testing.T) {
 	}
 
 	// 3rd request should be rate limited
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.RemoteAddr = "192.168.1.1:12345"
 	rr := httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
@@ -140,7 +140,7 @@ func TestStdlib_RateLimitedResponseBody(t *testing.T) {
 	})
 
 	// First request
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.RemoteAddr = "192.168.1.1:12345"
 	rr := httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
@@ -172,7 +172,7 @@ func TestStdlib_Skip(t *testing.T) {
 	})
 
 	// Exhaust limit on regular endpoint
-	req := httptest.NewRequest("GET", "/api", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/api", nil)
 	req.RemoteAddr = "192.168.1.1:12345"
 	rr := httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
@@ -186,7 +186,7 @@ func TestStdlib_Skip(t *testing.T) {
 
 	// Health endpoint should always work (skipped)
 	for i := 0; i < 10; i++ {
-		req := httptest.NewRequest("GET", "/health", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/health", nil)
 		req.RemoteAddr = "192.168.1.1:12345"
 		rr := httptest.NewRecorder()
 		middleware(handler).ServeHTTP(rr, req)
@@ -216,7 +216,7 @@ func TestStdlib_SkipMultiplePaths(t *testing.T) {
 	paths := []string{"/health", "/metrics"}
 	for _, path := range paths {
 		for i := 0; i < 5; i++ {
-			req := httptest.NewRequest("GET", path, nil)
+			req := httptest.NewRequestWithContext(t.Context(), "GET", path, nil)
 			req.RemoteAddr = "192.168.1.1:12345"
 			rr := httptest.NewRecorder()
 			middleware(handler).ServeHTTP(rr, req)
@@ -243,14 +243,14 @@ func TestStdlib_CustomKeyExtractor(t *testing.T) {
 
 	// Exhaust limit for API key 1
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest("GET", "/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 		req.Header.Set("X-API-Key", "key1")
 		rr := httptest.NewRecorder()
 		middleware(handler).ServeHTTP(rr, req)
 	}
 
 	// API key 1 should be limited
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.Header.Set("X-API-Key", "key1")
 	rr := httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
@@ -259,7 +259,7 @@ func TestStdlib_CustomKeyExtractor(t *testing.T) {
 	}
 
 	// API key 2 should still work
-	req = httptest.NewRequest("GET", "/", nil)
+	req = httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.Header.Set("X-API-Key", "key2")
 	rr = httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
@@ -293,7 +293,7 @@ func TestStdlib_CustomErrorHandler(t *testing.T) {
 	})
 
 	// First request
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.RemoteAddr = "192.168.1.1:12345"
 	rr := httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
@@ -331,7 +331,7 @@ func TestStdlib_HeaderValues(t *testing.T) {
 		Limiter: limiter,
 	})
 
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.RemoteAddr = "192.168.1.1:12345"
 	rr := httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
@@ -386,7 +386,7 @@ func TestStdlib_DecrementingRemaining(t *testing.T) {
 
 	// Track remaining values
 	for i := 0; i < 5; i++ {
-		req := httptest.NewRequest("GET", "/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 		req.RemoteAddr = "192.168.1.1:12345"
 		rr := httptest.NewRecorder()
 		middleware(handler).ServeHTTP(rr, req)
@@ -409,7 +409,7 @@ func TestStdlibSimple(t *testing.T) {
 
 	middleware := StdlibSimple(limiter)
 
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	req.RemoteAddr = "192.168.1.1:12345"
 	rr := httptest.NewRecorder()
 
@@ -443,7 +443,7 @@ func TestStdlib_EmptyKey(t *testing.T) {
 
 	// Should skip rate limiting when key is empty
 	for i := 0; i < 10; i++ {
-		req := httptest.NewRequest("GET", "/", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 		rr := httptest.NewRecorder()
 		middleware(handler).ServeHTTP(rr, req)
 
@@ -470,7 +470,7 @@ func TestStdlib_DefaultKeyExtractor(t *testing.T) {
 	ips := []string{"1.1.1.1:1234", "2.2.2.2:1234"}
 	for _, ip := range ips {
 		for i := 0; i < 2; i++ {
-			req := httptest.NewRequest("GET", "/", nil)
+			req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 			req.RemoteAddr = ip
 			rr := httptest.NewRecorder()
 			middleware(handler).ServeHTTP(rr, req)
@@ -500,7 +500,7 @@ func TestStdlib_MethodsAndPaths(t *testing.T) {
 
 	for _, method := range methods {
 		for _, path := range paths {
-			req := httptest.NewRequest(method, path, nil)
+			req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
 			req.RemoteAddr = "192.168.1.1:12345"
 			rr := httptest.NewRecorder()
 			middleware(handler).ServeHTTP(rr, req)
@@ -558,7 +558,7 @@ func TestDefaultErrorHandler(t *testing.T) {
 		RetryAfter: 30 * time.Second,
 	}
 
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	rr := httptest.NewRecorder()
 
 	defaultErrorHandler(rr, req, result)
@@ -594,6 +594,23 @@ func TestFormatRetryAfterSeconds_SubSecondCeiling(t *testing.T) {
 	}
 }
 
+func TestFormatDeniedRetryAfterSeconds_ClampsZeroToOne(t *testing.T) {
+	cases := []struct {
+		dur  time.Duration
+		want int64
+	}{
+		{-time.Second, 1},
+		{0, 1},
+		{100 * time.Millisecond, 1},
+		{1200 * time.Millisecond, 2},
+	}
+	for _, tc := range cases {
+		if got := FormatDeniedRetryAfterSeconds(tc.dur); got != tc.want {
+			t.Errorf("FormatDeniedRetryAfterSeconds(%v) = %d, want %d", tc.dur, got, tc.want)
+		}
+	}
+}
+
 func TestStdlib_NilLimiterNoop(t *testing.T) {
 	mw := Stdlib(Config{Limiter: nil})
 	called := false
@@ -602,7 +619,7 @@ func TestStdlib_NilLimiterNoop(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest("GET", "/", nil))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 	if !called || rr.Code != http.StatusOK {
 		t.Errorf("expected nil limiter to act as pass-through middleware")
 	}

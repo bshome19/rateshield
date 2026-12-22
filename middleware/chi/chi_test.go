@@ -32,7 +32,7 @@ func TestChiMiddleware(t *testing.T) {
 	})
 
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest("GET", "/test", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
 		req.RemoteAddr = "10.0.0.4:1234"
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
@@ -41,7 +41,7 @@ func TestChiMiddleware(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest("GET", "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
 	req.RemoteAddr = "10.0.0.4:1234"
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -59,7 +59,7 @@ func TestChiMiddleware(t *testing.T) {
 
 func TestChiKeyExtractorsAndOptions(t *testing.T) {
 	paramExtractor := rchi.ChiKeyByURLParam("user_id")
-	req := httptest.NewRequest("GET", "/users/123?user_id=123", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/users/123?user_id=123", nil)
 	if got := paramExtractor(req); got != "123" {
 		t.Errorf("expected param 123, got %q", got)
 	}
@@ -80,7 +80,7 @@ func TestChiKeyExtractorsAndOptions(t *testing.T) {
 	))
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	rec := httptest.NewRecorder()
-	hReq := httptest.NewRequest("GET", "/health", nil)
+	hReq := httptest.NewRequestWithContext(t.Context(), "GET", "/health", nil)
 	r.ServeHTTP(rec, hReq)
 	if rec.Code != http.StatusOK {
 		t.Errorf("Chi skip failed")

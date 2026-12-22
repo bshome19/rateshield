@@ -41,9 +41,10 @@ type Breaker struct {
 	halfOpenInFlight int32 // atomic guard ensuring single in-flight probe in StateHalfOpen
 	failureCount     int64
 	successCount     int64
-	openUntil        int64  // unix nano
+	openUntil        int64  // monotonic nanoseconds since startTime
 	generation       uint64 // monotonic epoch guarding against stale cross-cycle trips
 
+	startTime        time.Time
 	failureThreshold int64
 	successThreshold int64
 	cooldown         time.Duration
@@ -76,10 +77,15 @@ func New(cfg Config) *Breaker {
 	}
 
 	return &Breaker{
+		startTime:        time.Now(),
 		failureThreshold: cfg.FailureThreshold,
 		successThreshold: cfg.SuccessThreshold,
 		cooldown:         cfg.Cooldown,
 	}
+}
+
+func (b *Breaker) monotonicNow() int64 {
+	return int64(time.Since(b.startTime))
 }
 
 // Allow returns true if the primary store should be attempted.
@@ -92,16 +98,22 @@ func (b *Breaker) Allow() bool {
 
 	if st == StateOpen {
 		openUntil := atomic.LoadInt64(&b.openUntil)
-		if time.Now().UnixNano() < openUntil {
+		if b.monotonicNow() < openUntil {
 			return false
 		}
 
-		// Cooldown elapsed: transition to half-open and try to acquire the single probe slot.
-		if atomic.CompareAndSwapInt32(&b.state, int32(StateOpen), int32(StateHalfOpen)) {
+		// Cooldown elapsed: transition to half-open under lock so successCount reset
+		// and probe slot acquisition are atomic with the state change.
+		b.mu.Lock()
+		if State(atomic.LoadInt32(&b.state)) == StateOpen && b.monotonicNow() >= atomic.LoadInt64(&b.openUntil) {
 			atomic.StoreInt64(&b.successCount, 0)
-			return atomic.CompareAndSwapInt32(&b.halfOpenInFlight, 0, 1)
+			atomic.StoreInt32(&b.halfOpenInFlight, 1)
+			atomic.StoreInt32(&b.state, int32(StateHalfOpen))
+			b.mu.Unlock()
+			return true
 		}
 		st = State(atomic.LoadInt32(&b.state))
+		b.mu.Unlock()
 		if st == StateClosed {
 			return true
 		}
@@ -123,7 +135,6 @@ func (b *Breaker) ReportSuccess() {
 	}
 
 	if st == StateHalfOpen {
-		atomic.StoreInt32(&b.halfOpenInFlight, 0)
 		succ := atomic.AddInt64(&b.successCount, 1)
 		if succ >= b.successThreshold {
 			b.mu.Lock()
@@ -135,7 +146,17 @@ func (b *Breaker) ReportSuccess() {
 				atomic.StoreInt32(&b.state, int32(StateClosed))
 			}
 			b.mu.Unlock()
+		} else {
+			atomic.StoreInt32(&b.halfOpenInFlight, 0)
 		}
+	}
+}
+
+// ReleaseProbe releases the half-open probe slot without recording a success or failure.
+// Call this when an admitted probe is aborted for non-backend reasons (e.g., context.Canceled).
+func (b *Breaker) ReleaseProbe() {
+	if State(atomic.LoadInt32(&b.state)) == StateHalfOpen {
+		atomic.StoreInt32(&b.halfOpenInFlight, 0)
 	}
 }
 
@@ -167,8 +188,8 @@ func (b *Breaker) trip(expectedGen uint64) {
 		return
 	}
 
-	now := time.Now().UnixNano()
-	atomic.StoreInt64(&b.openUntil, now+b.cooldown.Nanoseconds())
+	now := b.monotonicNow()
+	atomic.StoreInt64(&b.openUntil, now+int64(b.cooldown))
 	atomic.StoreInt64(&b.failureCount, 0)
 	atomic.StoreInt64(&b.successCount, 0)
 	atomic.StoreInt32(&b.halfOpenInFlight, 0)

@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
+
+	"github.com/bshome19/rateshield/internal/circuit"
 )
 
 type errStore struct{}
@@ -126,5 +129,209 @@ func TestFallbackStore_CircuitBreakerTrips(t *testing.T) {
 	}
 	if errCount != 2 {
 		t.Fatalf("expected primary Reset to be skipped while breaker is open, errCount=%d", errCount)
+	}
+}
+
+type cancelOnCallStore struct {
+	err error
+}
+
+func (c *cancelOnCallStore) Reset(ctx context.Context, key string) error { return c.err }
+func (c *cancelOnCallStore) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (EvalResult, error) {
+	return EvalResult{}, c.err
+}
+func (c *cancelOnCallStore) AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+	return EvalResult{}, c.err
+}
+func (c *cancelOnCallStore) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+	return EvalResult{}, c.err
+}
+func (c *cancelOnCallStore) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+	return EvalResult{}, c.err
+}
+func (c *cancelOnCallStore) Close() error { return nil }
+
+func TestFallbackStore_FallbackScaleFactor(t *testing.T) {
+	secondary := NewMemory()
+	defer func() { _ = secondary.Close() }()
+
+	var fallbackKeys []string
+	fb := NewFallback(FallbackConfig{
+		Primary:             &errStore{},
+		Secondary:           secondary,
+		FallbackScaleFactor: 0.25, // e.g., 4-pod cluster: 20 * 0.25 = 5 local limit
+		OnFallback: func(key string, err error) {
+			fallbackKeys = append(fallbackKeys, key)
+		},
+	})
+	defer func() { _ = fb.Close() }()
+
+	ctx := context.Background()
+	allowed := 0
+	for i := 0; i < 10; i++ {
+		res, err := fb.AllowFixedWindow(ctx, "scaled-user", 20, time.Minute, 1, time.Minute)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Limit != 5 {
+			t.Fatalf("expected scaled EvalResult.Limit=5, got %d", res.Limit)
+		}
+		if res.Allowed {
+			allowed++
+		}
+	}
+	if allowed != 5 {
+		t.Fatalf("expected scaled local limit of 5, got %d allowed", allowed)
+	}
+	if len(fallbackKeys) != 10 {
+		t.Fatalf("expected OnFallback called 10 times, got %d", len(fallbackKeys))
+	}
+
+	// Small limit with fractional factor must floor to at least 1 (never 0).
+	fbMin := NewFallback(FallbackConfig{
+		Primary:             &errStore{},
+		Secondary:           NewMemory(),
+		FallbackScaleFactor: 0.5,
+	})
+	defer func() { _ = fbMin.Close() }()
+	minRes, err := fbMin.AllowFixedWindow(ctx, "small-limit", 1, time.Minute, 1, time.Minute)
+	if err != nil || !minRes.Allowed || minRes.Limit != 1 {
+		t.Fatalf("expected minimum scaled limit=1 allowed, got res=%+v err=%v", minRes, err)
+	}
+
+	// NaN / Inf scale factors default safely to 1.0 (no scaling).
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.5, 2.0} {
+		fbBad := NewFallback(FallbackConfig{
+			Primary:             &errStore{},
+			Secondary:           NewMemory(),
+			FallbackScaleFactor: bad,
+		})
+		res, err := fbBad.AllowFixedWindow(ctx, "bad-scale", 4, time.Minute, 1, time.Minute)
+		_ = fbBad.Close()
+		if err != nil || !res.Allowed || res.Limit != 0 {
+			t.Fatalf("scale %v expected unscaled fallback (Limit=0), got res=%+v err=%v", bad, res, err)
+		}
+	}
+}
+
+func TestFallbackStore_ContextCanceledDoesNotTripBreaker(t *testing.T) {
+	primary := &cancelOnCallStore{err: context.Canceled}
+	secondary := NewMemory()
+	defer func() { _ = secondary.Close() }()
+
+	fb := NewFallback(FallbackConfig{
+		Primary:          primary,
+		Secondary:        secondary,
+		FailureThreshold: 1,
+		Cooldown:         15 * time.Millisecond,
+	})
+	defer func() { _ = fb.Close() }()
+
+	ctx := context.Background()
+	if _, err := fb.AllowTokenBucket(ctx, "u1", 10, 10, 1, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if fb.Breaker().State() != circuit.StateClosed {
+		t.Fatalf("context.Canceled must not trip breaker, got %v", fb.Breaker().State())
+	}
+
+	// Trip breaker with real error, wait for HalfOpen, then return context.Canceled:
+	// probe slot must be released so subsequent real probe can still execute.
+	primary.err = errors.New("redis down")
+	_, _ = fb.AllowTokenBucket(ctx, "u1", 10, 10, 1, time.Minute)
+	if fb.Breaker().State() != circuit.StateOpen {
+		t.Fatalf("expected breaker OPEN after real error")
+	}
+
+	time.Sleep(25 * time.Millisecond)
+	primary.err = context.Canceled
+	if _, err := fb.AllowTokenBucket(ctx, "u1", 10, 10, 1, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled in HALF_OPEN, got %v", err)
+	}
+	if fb.Breaker().State() != circuit.StateHalfOpen {
+		t.Fatalf("expected breaker to stay HALF_OPEN, got %v", fb.Breaker().State())
+	}
+
+	primary.err = errors.New("still down")
+	_, _ = fb.AllowTokenBucket(ctx, "u1", 10, 10, 1, time.Minute)
+	if fb.Breaker().State() != circuit.StateOpen {
+		t.Fatalf("expected probe slot released so next probe trips back to OPEN, got %v", fb.Breaker().State())
+	}
+
+	// context.DeadlineExceeded during primary call MUST still trip the breaker,
+	// whereas an already-expired caller context returns early before hitting the breaker.
+	fbTimeout := NewFallback(FallbackConfig{
+		Primary:          &cancelOnCallStore{err: context.DeadlineExceeded},
+		Secondary:        NewMemory(),
+		FailureThreshold: 1,
+	})
+	defer func() { _ = fbTimeout.Close() }()
+	expiredCtx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	if _, err := fbTimeout.AllowFixedWindow(expiredCtx, "u1", 5, time.Minute, 1, time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected expired caller ctx error, got %v", err)
+	}
+	if fbTimeout.Breaker().State() != circuit.StateClosed {
+		t.Fatalf("already-expired caller ctx must not trip breaker")
+	}
+	if _, err := fbTimeout.AllowFixedWindow(ctx, "u1", 5, time.Minute, 1, time.Minute); err != nil {
+		t.Fatalf("expected fallback on backend timeout, got %v", err)
+	}
+	if fbTimeout.Breaker().State() != circuit.StateOpen {
+		t.Fatalf("backend context.DeadlineExceeded should trip breaker to OPEN")
+	}
+}
+
+type panicOnceStore struct {
+	panicNow bool
+}
+
+func (p *panicOnceStore) Reset(ctx context.Context, key string) error { return nil }
+func (p *panicOnceStore) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (EvalResult, error) {
+	if p.panicNow {
+		panic("boom")
+	}
+	return EvalResult{Allowed: true}, nil
+}
+func (p *panicOnceStore) AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+	return p.AllowTokenBucket(ctx, key, 1, limit, n, ttl)
+}
+func (p *panicOnceStore) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+	return p.AllowTokenBucket(ctx, key, 1, limit, n, ttl)
+}
+func (p *panicOnceStore) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+	return p.AllowTokenBucket(ctx, key, 1, limit, n, ttl)
+}
+func (p *panicOnceStore) Close() error { return nil }
+
+func TestFallbackStore_HalfOpenPanicReleasesProbe(t *testing.T) {
+	primary := &panicOnceStore{}
+	fb := NewFallback(FallbackConfig{
+		Primary:          primary,
+		Secondary:        NewMemory(),
+		FailureThreshold: 1,
+		SuccessThreshold: 1,
+		Cooldown:         15 * time.Millisecond,
+	})
+	defer func() { _ = fb.Close() }()
+
+	// Force open, then enter half-open and panic inside primary.
+	fb.Breaker().ReportFailure()
+	time.Sleep(25 * time.Millisecond)
+	primary.panicNow = true
+
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = fb.AllowTokenBucket(context.Background(), "u1", 10, 10, 1, time.Minute)
+	}()
+
+	// Probe slot must have been released by defer so recovery succeeds.
+	primary.panicNow = false
+	res, err := fb.AllowTokenBucket(context.Background(), "u1", 10, 10, 1, time.Minute)
+	if err != nil || !res.Allowed {
+		t.Fatalf("expected retry probe to succeed after panic release, got res=%+v err=%v", res, err)
+	}
+	if fb.Breaker().State() != circuit.StateClosed {
+		t.Fatalf("expected breaker CLOSED after recovery, got %v", fb.Breaker().State())
 	}
 }

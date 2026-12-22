@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/bshome19/rateshield/store"
 )
 
 func TestResult_Allowed(t *testing.T) {
@@ -172,7 +174,7 @@ func TestMockLimiter_AllowError(t *testing.T) {
 
 	result, err := mock.Allow(ctx, "test-key")
 
-	if err != expectedErr {
+	if !errors.Is(err, expectedErr) {
 		t.Errorf("Expected error %v, got %v", expectedErr, err)
 	}
 
@@ -232,7 +234,7 @@ func TestMockLimiter_ResetError(t *testing.T) {
 
 	err := mock.Reset(ctx, "test-key")
 
-	if err != expectedErr {
+	if !errors.Is(err, expectedErr) {
 		t.Errorf("Expected error %v, got %v", expectedErr, err)
 	}
 }
@@ -338,7 +340,7 @@ func TestErrors_Unique(t *testing.T) {
 
 	for i := 0; i < len(errs); i++ {
 		for j := i + 1; j < len(errs); j++ {
-			if errs[i] == errs[j] {
+			if errors.Is(errs[i], errs[j]) {
 				t.Errorf("Errors at index %d and %d should be different", i, j)
 			}
 			if errs[i].Error() == errs[j].Error() {
@@ -401,5 +403,140 @@ func TestLimiters_RejectInvalidCostAndNegativeTTL(t *testing.T) {
 
 	if _, err := New(WithAlgorithm(TokenBucketAlgorithm), WithRate(1), WithCapacity(1), WithTTL(-time.Second)); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("expected ErrInvalidConfig for negative TTL, got %v", err)
+	}
+}
+
+func TestLimiters_HooksAndPolicyResolver(t *testing.T) {
+	ctx := t.Context()
+
+	var allows, denies, hookErrs int
+	hooks := HookFuncs{
+		OnAllowFunc: func(key string, res Result) { allows++ },
+		OnDenyFunc:  func(key string, res Result) { denies++ },
+		OnErrorFunc: func(key string, err error) { hookErrs++ },
+	}
+
+	resolver := func(key string) (Policy, bool) {
+		if key == "pro:tenant" {
+			return Policy{Limit: 3, Window: time.Minute}, true
+		}
+		if key == "bad:tenant" {
+			return Policy{Limit: -1, Window: time.Minute}, true
+		}
+		return Policy{}, false
+	}
+
+	fw, err := New(
+		WithAlgorithm(FixedWindowAlgorithm),
+		WithLimit(1),
+		WithWindow(time.Minute),
+		WithHooks(hooks),
+		WithPolicyResolver(resolver),
+	)
+	if err != nil {
+		t.Fatalf("New FixedWindow: %v", err)
+	}
+	defer func() { _ = fw.Close() }()
+
+	// Free tier uses default limit=1
+	res, err := fw.Allow(ctx, "free:tenant")
+	if err != nil || !res.Allowed || res.Limit != 1 {
+		t.Fatalf("free tier first req: res=%+v err=%v", res, err)
+	}
+	res, err = fw.Allow(ctx, "free:tenant")
+	if err != nil || res.Allowed {
+		t.Fatalf("free tier second req should deny: res=%+v err=%v", res, err)
+	}
+
+	// Pro tier gets dynamic limit=3
+	for i := 0; i < 3; i++ {
+		res, err = fw.Allow(ctx, "pro:tenant")
+		if err != nil || !res.Allowed || res.Limit != 3 {
+			t.Fatalf("pro tier req %d: res=%+v err=%v", i+1, res, err)
+		}
+	}
+	res, err = fw.Allow(ctx, "pro:tenant")
+	if err != nil || res.Allowed {
+		t.Fatalf("pro tier 4th req should deny: res=%+v err=%v", res, err)
+	}
+
+	// Invalid dynamic policy rejected
+	if _, err := fw.Allow(ctx, "bad:tenant"); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for bad policy, got %v", err)
+	}
+
+	if allows != 4 || denies != 2 || hookErrs != 0 {
+		t.Fatalf("unexpected hook counts: allows=%d denies=%d errs=%d", allows, denies, hookErrs)
+	}
+
+	// TokenBucket dynamic policy
+	tb, err := New(
+		WithAlgorithm(TokenBucketAlgorithm),
+		WithRate(1),
+		WithCapacity(1),
+		WithPolicyResolver(func(key string) (Policy, bool) {
+			if key == "burst" {
+				return Policy{Rate: 10, Capacity: 5}, true
+			}
+			return Policy{}, false
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New TokenBucket: %v", err)
+	}
+	defer func() { _ = tb.Close() }()
+
+	tbRes, err := tb.Allow(ctx, "burst")
+	if err != nil || !tbRes.Allowed || tbRes.Limit != 5 {
+		t.Fatalf("unexpected TB dynamic policy result: res=%+v err=%v", tbRes, err)
+	}
+}
+
+type failingPrimaryStore struct {
+	err error
+}
+
+func (f *failingPrimaryStore) Reset(ctx context.Context, key string) error { return f.err }
+func (f *failingPrimaryStore) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (store.EvalResult, error) {
+	return store.EvalResult{}, f.err
+}
+func (f *failingPrimaryStore) AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+	return store.EvalResult{}, f.err
+}
+func (f *failingPrimaryStore) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+	return store.EvalResult{}, f.err
+}
+func (f *failingPrimaryStore) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+	return store.EvalResult{}, f.err
+}
+func (f *failingPrimaryStore) Close() error { return nil }
+
+func TestLimiters_PropagateScaledFallbackLimit(t *testing.T) {
+	ctx := t.Context()
+	secondary := store.NewMemory()
+	defer func() { _ = secondary.Close() }()
+
+	fb := store.NewFallback(store.FallbackConfig{
+		Primary:             &failingPrimaryStore{err: errors.New("primary down")},
+		Secondary:           secondary,
+		FallbackScaleFactor: 0.25, // 20 * 0.25 = 5
+	})
+	defer func() { _ = fb.Close() }()
+
+	fw, err := New(
+		WithAlgorithm(FixedWindowAlgorithm),
+		WithLimit(20),
+		WithWindow(time.Minute),
+		WithStore(fb),
+	)
+	if err != nil {
+		t.Fatalf("New FixedWindow: %v", err)
+	}
+	res, err := fw.Allow(ctx, "tenant")
+	if err != nil {
+		t.Fatalf("Allow failed: %v", err)
+	}
+	if res.Limit != 5 {
+		t.Fatalf("expected Result.Limit to match scaled fallback limit 5, got %d", res.Limit)
 	}
 }

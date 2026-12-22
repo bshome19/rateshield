@@ -31,7 +31,7 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			result, err := cfg.Limiter.Allow(r.Context(), key)
+			result, err := AllowRequest(r.Context(), cfg.Limiter, key)
 			if err != nil {
 				if cfg.FailStrategy == rateshield.FailClosed {
 					http.Error(w, "rate limit store error", http.StatusInternalServerError)
@@ -41,10 +41,11 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			SetRateLimitHeaders(w, result)
+			SetRateLimitHeadersValue(w, result)
 
 			if !result.Allowed {
-				cfg.ErrorHandler(w, r, result)
+				resCopy := result
+				cfg.ErrorHandler(w, r, &resCopy)
 				return
 			}
 

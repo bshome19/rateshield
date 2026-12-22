@@ -32,7 +32,7 @@ func TestGinMiddleware(t *testing.T) {
 
 	for i := 0; i < 2; i++ {
 		w := httptest.NewRecorder()
-		req, _ := http.NewRequest("GET", "/test", nil)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
 		req.RemoteAddr = "10.0.0.1:1234"
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -41,7 +41,7 @@ func TestGinMiddleware(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	req, _ := http.NewRequest("GET", "/test", nil)
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
 	req.RemoteAddr = "10.0.0.1:1234"
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusTooManyRequests {
