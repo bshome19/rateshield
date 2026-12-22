@@ -27,8 +27,10 @@ func main() {
 		Store:  memStore,
 	})
 	if err != nil {
+		_ = memStore.Close()
 		log.Fatalf("Failed to create limiter: %v", err)
 	}
+	defer func() { _ = memStore.Close() }()
 
 	// Create Chi router
 	r := chi.NewRouter()
@@ -59,11 +61,15 @@ func main() {
 
 	// API routes with stricter per-endpoint limiting
 	r.Route("/api", func(r chi.Router) {
-		apiLimiter, _ := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+		apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
 			Rate:     3,
 			Capacity: 6,
 			Store:    memStore,
 		})
+		if err != nil {
+			_ = memStore.Close()
+			log.Fatalf("Failed to create API limiter: %v", err)
+		}
 
 		r.Use(rchi.Chi(rchi.ChiConfig{
 			Limiter:      apiLimiter,
@@ -122,8 +128,12 @@ func main() {
 	fmt.Println("Press Ctrl+C to stop the server")
 	fmt.Println()
 
-	// Serve using the listener
-	if err := http.Serve(listener, r); err != nil {
+	// Serve using the listener with explicit ReadHeaderTimeout.
+	srv := &http.Server{
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if err := srv.Serve(listener); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

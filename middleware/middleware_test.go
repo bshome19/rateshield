@@ -540,7 +540,7 @@ func TestSetRateLimitHeaders(t *testing.T) {
 	}
 
 	rr := httptest.NewRecorder()
-	setRateLimitHeaders(rr, result)
+	SetRateLimitHeaders(rr, result)
 
 	if rr.Header().Get("X-RateLimit-Limit") != "100" {
 		t.Error("X-RateLimit-Limit not set correctly")
@@ -561,7 +561,7 @@ func TestDefaultErrorHandler(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	rr := httptest.NewRecorder()
 
-	defaultErrorHandler(rr, req, result)
+	DefaultErrorHandler(rr, req, result)
 
 	if rr.Code != http.StatusTooManyRequests {
 		t.Errorf("Expected 429, got %d", rr.Code)
@@ -622,5 +622,14 @@ func TestStdlib_NilLimiterNoop(t *testing.T) {
 	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 	if !called || rr.Code != http.StatusOK {
 		t.Errorf("expected nil limiter to act as pass-through middleware")
+	}
+}
+
+func TestDefaultErrorHandler_NilResult(t *testing.T) {
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
+	DefaultErrorHandler(rr, req, nil)
+	if rr.Body.Len() != 0 {
+		t.Errorf("expected empty body for nil result, got %q", rr.Body.String())
 	}
 }

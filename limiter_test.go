@@ -3,6 +3,7 @@ package rateshield
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -538,5 +539,86 @@ func TestLimiters_PropagateScaledFallbackLimit(t *testing.T) {
 	}
 	if res.Limit != 5 {
 		t.Fatalf("expected Result.Limit to match scaled fallback limit 5, got %d", res.Limit)
+	}
+}
+
+func TestLimiters_RejectNaNInfRateAndWindowOverflow(t *testing.T) {
+	ctx := t.Context()
+	mem := store.NewMemory()
+	defer func() { _ = mem.Close() }()
+
+	// Reject NaN / +Inf / -Inf rates in constructors.
+	for _, badRate := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, -1} {
+		if _, err := NewTokenBucket(TokenBucketConfig{
+			Rate:     badRate,
+			Capacity: 5,
+			Store:    mem,
+		}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("NewTokenBucket(rate=%v) err=%v, want ErrInvalidConfig", badRate, err)
+		}
+	}
+
+	// Reject NaN / Inf rates returned by PolicyResolver.
+	tb, err := NewTokenBucket(TokenBucketConfig{
+		Rate:     10,
+		Capacity: 5,
+		Store:    mem,
+		PolicyResolver: func(key string) (Policy, bool) {
+			if key == "nan" {
+				return Policy{Rate: math.NaN(), Capacity: 5}, true
+			}
+			if key == "inf" {
+				return Policy{Rate: math.Inf(1), Capacity: 5}, true
+			}
+			return Policy{}, false
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTokenBucket: %v", err)
+	}
+	if _, err := tb.Allow(ctx, "nan"); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("expected ErrInvalidConfig for NaN policy rate, got %v", err)
+	}
+	if _, err := tb.Allow(ctx, "inf"); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("expected ErrInvalidConfig for Inf policy rate, got %v", err)
+	}
+
+	// Window * 2 overflow guard across all window limiters.
+	hugeWindow := time.Duration(math.MaxInt64/2 + 1)
+	fw, err := NewFixedWindow(FixedWindowConfig{Limit: 5, Window: hugeWindow, Store: mem})
+	if err != nil || fw.ttl != math.MaxInt64 {
+		t.Fatalf("FixedWindow huge window: ttl=%v err=%v", fw.ttl, err)
+	}
+	swc, err := NewSlidingWindowCounter(SlidingWindowCounterConfig{Limit: 5, Window: hugeWindow, Store: mem})
+	if err != nil || swc.ttl != math.MaxInt64 {
+		t.Fatalf("SlidingWindowCounter huge window: ttl=%v err=%v", swc.ttl, err)
+	}
+	sw, err := NewSlidingWindow(SlidingWindowConfig{Limit: 5, Window: hugeWindow, Store: mem})
+	if err != nil || sw.ttl != math.MaxInt64 {
+		t.Fatalf("SlidingWindow huge window: ttl=%v err=%v", sw.ttl, err)
+	}
+
+	// Dynamic PolicyResolver expanding Window with p.TTL == 0 must raise ttl >= resolved window.
+	dynSW, err := NewSlidingWindow(SlidingWindowConfig{
+		Limit:  2,
+		Window: 10 * time.Millisecond,
+		TTL:    20 * time.Millisecond,
+		Store:  mem,
+		PolicyResolver: func(key string) (Policy, bool) {
+			if key == "long" {
+				return Policy{Limit: 1, Window: 200 * time.Millisecond}, true
+			}
+			return Policy{}, false
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSlidingWindow dynamic: %v", err)
+	}
+	if res, err := dynSW.Allow(ctx, "long"); err != nil || !res.Allowed {
+		t.Fatalf("first long window req: res=%+v err=%v", res, err)
+	}
+	time.Sleep(40 * time.Millisecond) // > default 20ms TTL, < dynamic 200ms window
+	if res, err := dynSW.Allow(ctx, "long"); err != nil || res.Allowed {
+		t.Fatalf("expected dynamic long-window entry to survive past default TTL, got res=%+v err=%v", res, err)
 	}
 }

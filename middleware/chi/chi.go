@@ -25,13 +25,11 @@ func ChiSimple(limiter rateshield.Limiter) func(http.Handler) http.Handler {
 }
 
 // ChiKeyByURLParam returns a key extractor that uses a Chi URL route parameter.
+// It intentionally does NOT fall back to URL query parameters, preventing query-string
+// cache-busting rate-limit bypasses when attached as middleware.
 func ChiKeyByURLParam(param string) rateshield.KeyExtractor {
 	return func(r *http.Request) string {
-		val := chiv5.URLParam(r, param)
-		if val == "" {
-			return r.URL.Query().Get(param)
-		}
-		return val
+		return chiv5.URLParam(r, param)
 	}
 }
 
@@ -69,5 +67,12 @@ func WithChiErrorHandler(eh func(w http.ResponseWriter, r *http.Request, result 
 func WithChiSkip(skip func(r *http.Request) bool) ChiOption {
 	return func(cfg *ChiConfig) {
 		cfg.Skip = skip
+	}
+}
+
+// WithChiFailStrategy sets the failure strategy (FailOpen or FailClosed) when the store errors.
+func WithChiFailStrategy(strategy rateshield.FailStrategy) ChiOption {
+	return func(cfg *ChiConfig) {
+		cfg.FailStrategy = strategy
 	}
 }

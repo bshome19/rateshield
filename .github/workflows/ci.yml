@@ -16,6 +16,7 @@ concurrency:
 env:
   GO_MODULES: ". store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e examples"
   TEST_MODULES: ". store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e"
+  GOVULNCHECK_VERSION: "v1.11.0"
 
 jobs:
   lint:
@@ -46,7 +47,7 @@ jobs:
 
       - name: Run Vulnerability Check (govulncheck)
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
           for mod in $GO_MODULES; do
             echo "==> govulncheck: $mod"
             (cd "$mod" && govulncheck ./...)
@@ -66,6 +67,25 @@ jobs:
             echo "==> golangci-lint: $mod"
             (cd "$mod" && golangci-lint run --config="$GITHUB_WORKSPACE/.golangci.yml" ./...)
           done
+
+  test-root-go124:
+    name: Test Core Module (Go 1.24.x)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.24.x
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: true
+
+      - name: Verify & Test Root + Chi Modules
+        run: |
+          go mod verify && go vet ./... && go test -v -race -shuffle=on -count=1 ./...
+          (cd middleware/chi && go mod verify && go vet ./... && go test -v -race -shuffle=on -count=1 ./...)
 
   test:
     name: Test & Coverage (Go ${{ matrix.go-version }})
@@ -89,24 +109,35 @@ jobs:
           go-version: ${{ matrix.go-version }}
           cache: true
 
-      - name: Run Unit Tests & Calculate Core Coverage
+      - name: Run Unit Tests & Calculate Per-Module Coverage
         run: |
-          go test -v -race -shuffle=on -coverprofile=coverage.out -covermode=atomic ./...
+          mkdir -p coverage
+          go test -v -race -shuffle=on -coverprofile=coverage/root.out -covermode=atomic ./...
           for mod in store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e; do
             echo "==> Testing module: $mod"
-            (cd "$mod" && go test -v -race -shuffle=on ./...)
+            slug=$(echo "$mod" | tr '/' '-')
+            (cd "$mod" && go test -v -race -shuffle=on -coverprofile="$GITHUB_WORKSPACE/coverage/${slug}.out" -covermode=atomic ./...)
           done
 
       - name: Generate Coverage Report
         run: |
-          COVERAGE=$(go tool cover -func=coverage.out | grep total | awk '{print $3}')
+          COVERAGE=$(go tool cover -func=coverage/root.out | grep total | awk '{print $3}')
           echo "COVERAGE_PCT=$COVERAGE" >> $GITHUB_ENV
 
           echo "### 📊 Code Coverage Summary (Go ${{ matrix.go-version }})" >> $GITHUB_STEP_SUMMARY
           echo "**Total Core Code Coverage:** \`$COVERAGE\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Module | Total Coverage |" >> $GITHUB_STEP_SUMMARY
+          echo "| :--- | :---: |" >> $GITHUB_STEP_SUMMARY
+          echo "| \`.\` | \`$COVERAGE\` |" >> $GITHUB_STEP_SUMMARY
+          for mod in store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e; do
+            slug=$(echo "$mod" | tr '/' '-')
+            pct=$(go tool cover -func="coverage/${slug}.out" | grep total | awk '{print $3}')
+            echo "| \`$mod\` | \`$pct\` |" >> $GITHUB_STEP_SUMMARY
+          done
+          echo "" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          go tool cover -func=coverage.out >> $GITHUB_STEP_SUMMARY
+          go tool cover -func=coverage/root.out >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
 
       - name: Comment Coverage on PR

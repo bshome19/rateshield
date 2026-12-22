@@ -1,6 +1,6 @@
 module github.com/bshome19/rateshield/middleware/chi
 
-go 1.26.0
+go 1.24.0
 
 require (
 	github.com/bshome19/rateshield v0.1.0

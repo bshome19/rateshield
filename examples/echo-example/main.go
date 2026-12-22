@@ -26,8 +26,10 @@ func main() {
 		Store:  memStore,
 	})
 	if err != nil {
+		_ = memStore.Close()
 		log.Fatalf("Failed to create limiter: %v", err)
 	}
+	defer func() { _ = memStore.Close() }()
 
 	// Create Echo instance
 	e := echo.New()
@@ -57,11 +59,15 @@ func main() {
 	})
 
 	// API group with per-user rate limiting
-	apiLimiter, _ := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
 		Rate:     5,
 		Capacity: 10,
 		Store:    memStore,
 	})
+	if err != nil {
+		_ = memStore.Close()
+		log.Fatalf("Failed to create API limiter: %v", err)
+	}
 
 	api := e.Group("/api")
 	api.Use(recho.Echo(recho.EchoConfig{
@@ -117,7 +123,8 @@ func main() {
 	fmt.Println("Press Ctrl+C to stop the server")
 	fmt.Println()
 
-	// Start server with the listener
+	// Start server with the listener and explicit ReadHeaderTimeout.
+	e.Server.ReadHeaderTimeout = 5 * time.Second
 	e.Listener = listener
 	if err := e.Start(""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)

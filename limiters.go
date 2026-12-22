@@ -2,10 +2,22 @@ package rateshield
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/bshome19/rateshield/store"
 )
+
+func isValidRate(r float64) bool {
+	return r > 0 && !math.IsNaN(r) && !math.IsInf(r, 0)
+}
+
+func defaultWindowTTL(window time.Duration) time.Duration {
+	if window > math.MaxInt64/2 {
+		return math.MaxInt64
+	}
+	return window * 2
+}
 
 // Policy defines dynamic per-key or per-tenant rate limit parameters.
 type Policy struct {
@@ -79,7 +91,7 @@ func validateAllowArgs(key string, n int64) error {
 
 // NewTokenBucket creates a new TokenBucket rate limiter.
 func NewTokenBucket(cfg TokenBucketConfig) (*TokenBucket, error) {
-	if cfg.Rate <= 0 || cfg.Capacity <= 0 || cfg.TTL < 0 || cfg.Store == nil {
+	if !isValidRate(cfg.Rate) || cfg.Capacity <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
 
@@ -128,7 +140,7 @@ func (tb *TokenBucket) AllowNFast(ctx context.Context, key string, n int64) (Res
 	ttl := tb.ttl
 	if tb.policyResolver != nil {
 		if p, ok := tb.policyResolver(key); ok {
-			if p.Rate <= 0 || p.Capacity <= 0 || p.TTL < 0 {
+			if !isValidRate(p.Rate) || p.Capacity <= 0 || p.TTL < 0 {
 				return Result{}, ErrInvalidConfig
 			}
 			rate = p.Rate
@@ -224,7 +236,7 @@ func NewFixedWindow(cfg FixedWindowConfig) (*FixedWindow, error) {
 
 	ttl := cfg.TTL
 	if ttl == 0 {
-		ttl = cfg.Window * 2
+		ttl = defaultWindowTTL(cfg.Window)
 	}
 
 	return &FixedWindow{
@@ -274,6 +286,8 @@ func (fw *FixedWindow) AllowNFast(ctx context.Context, key string, n int64) (Res
 			window = p.Window
 			if p.TTL > 0 {
 				ttl = p.TTL
+			} else if ttl < window {
+				ttl = defaultWindowTTL(window)
 			}
 		}
 	}
@@ -363,7 +377,7 @@ func NewSlidingWindowCounter(cfg SlidingWindowCounterConfig) (*SlidingWindowCoun
 
 	ttl := cfg.TTL
 	if ttl == 0 {
-		ttl = cfg.Window * 2
+		ttl = defaultWindowTTL(cfg.Window)
 	}
 
 	return &SlidingWindowCounter{
@@ -413,6 +427,8 @@ func (swc *SlidingWindowCounter) AllowNFast(ctx context.Context, key string, n i
 			window = p.Window
 			if p.TTL > 0 {
 				ttl = p.TTL
+			} else if ttl < window {
+				ttl = defaultWindowTTL(window)
 			}
 		}
 	}
@@ -502,7 +518,7 @@ func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
 
 	ttl := cfg.TTL
 	if ttl == 0 {
-		ttl = cfg.Window * 2
+		ttl = defaultWindowTTL(cfg.Window)
 	}
 
 	return &SlidingWindow{
@@ -552,6 +568,8 @@ func (sw *SlidingWindow) AllowNFast(ctx context.Context, key string, n int64) (R
 			window = p.Window
 			if p.TTL > 0 {
 				ttl = p.TTL
+			} else if ttl < window {
+				ttl = defaultWindowTTL(window)
 			}
 		}
 	}

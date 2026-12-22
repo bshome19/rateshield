@@ -24,13 +24,16 @@ func main() {
 		Store:  memStore,
 	})
 	if err != nil {
+		_ = memStore.Close()
 		log.Fatalf("Failed to create limiter: %v", err)
 	}
+	defer func() { _ = memStore.Close() }()
 
 	// Create Fiber app
 	app := fiber.New(fiber.Config{
 		AppName:               "rateshield Fiber Example",
 		DisableStartupMessage: true,
+		ReadTimeout:           5 * time.Second,
 	})
 
 	// Apply global rate limiting
@@ -53,11 +56,15 @@ func main() {
 	})
 
 	// API group with stricter limits
-	apiLimiter, _ := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
 		Rate:     2,
 		Capacity: 5,
 		Store:    memStore,
 	})
+	if err != nil {
+		_ = memStore.Close()
+		log.Fatalf("Failed to create API limiter: %v", err)
+	}
 
 	api := app.Group("/api")
 	api.Use(rfiber.Fiber(rfiber.FiberConfig{

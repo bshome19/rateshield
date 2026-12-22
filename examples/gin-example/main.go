@@ -26,8 +26,10 @@ func main() {
 		Store:  memStore,
 	})
 	if err != nil {
+		_ = memStore.Close()
 		log.Fatalf("Failed to create limiter: %v", err)
 	}
+	defer func() { _ = memStore.Close() }()
 
 	// Set Gin to release mode to reduce noise
 	gin.SetMode(gin.ReleaseMode)
@@ -51,11 +53,15 @@ func main() {
 	})
 
 	// API endpoint with stricter limits
-	apiLimiter, _ := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
 		Rate:     2,
 		Capacity: 5,
 		Store:    memStore,
 	})
+	if err != nil {
+		_ = memStore.Close()
+		log.Fatalf("Failed to create API limiter: %v", err)
+	}
 
 	api := r.Group("/api")
 	api.Use(rgin.Gin(rgin.GinConfig{
@@ -98,8 +104,12 @@ func main() {
 	fmt.Println("Press Ctrl+C to stop the server")
 	fmt.Println()
 
-	// Serve using the listener
-	if err := http.Serve(listener, r); err != nil {
+	// Serve using the listener with explicit ReadHeaderTimeout.
+	srv := &http.Server{
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if err := srv.Serve(listener); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

@@ -67,8 +67,10 @@ func main() {
 			Store:  memStore,
 		})
 		if err != nil {
+			_ = memStore.Close()
 			log.Fatalf("Failed to create limiter: %v", err)
 		}
+		defer func() { _ = memStore.Close() }()
 	} else {
 		fmt.Println("✅ Connected to Redis at", redisURL)
 		storeName = "Redis"
@@ -78,6 +80,7 @@ func main() {
 			Prefix: "rateshield:demo:",
 		})
 		if err != nil {
+			_ = rdb.Close()
 			log.Fatalf("Failed to create Redis store: %v", err)
 		}
 
@@ -87,8 +90,10 @@ func main() {
 			Store:  redisStore,
 		})
 		if err != nil {
+			_ = redisStore.Close()
 			log.Fatalf("Failed to create limiter: %v", err)
 		}
+		defer func() { _ = redisStore.Close() }()
 	}
 
 	// Create HTTP server
@@ -139,8 +144,12 @@ func main() {
 	fmt.Println("Press Ctrl+C to stop the server")
 	fmt.Println()
 
-	// Use the listener we already created
-	if err := http.Serve(listener, handler); err != nil {
+	// Use the listener we already created with explicit ReadHeaderTimeout.
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if err := srv.Serve(listener); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

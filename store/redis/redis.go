@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,16 +76,23 @@ func New(cfg Config) (*Redis, error) {
 		local data = redis.call('HMGET', key, 'tokens', 'last_update')
 		local current_tokens = tonumber(data[1])
 		local last_update = tonumber(data[2])
+		local is_new = false
+		local refilled = false
 
 		if current_tokens == nil or last_update == nil then
 			current_tokens = capacity
 			last_update = now
+			is_new = true
 		else
 			local elapsed = (now - last_update) / 1000
 			if elapsed > 0 then
-				current_tokens = current_tokens + (elapsed * rate)
-				if current_tokens > capacity then
-					current_tokens = capacity
+				local new_tokens = current_tokens + (elapsed * rate)
+				if new_tokens > capacity then
+					new_tokens = capacity
+				end
+				if new_tokens > current_tokens then
+					current_tokens = new_tokens
+					refilled = true
 				end
 				last_update = now
 			end
@@ -96,8 +104,13 @@ func New(cfg Config) (*Redis, error) {
 			allowed = 1
 		end
 
-		redis.call('HSET', key, 'tokens', current_tokens, 'last_update', last_update)
-		redis.call('PEXPIRE', key, ttlMs)
+		-- Avoid HSET/PEXPIRE write amplification and indefinite TTL extension when denied without refill.
+		if allowed == 1 then
+			redis.call('HSET', key, 'tokens', current_tokens, 'last_update', last_update)
+			redis.call('PEXPIRE', key, ttlMs)
+		elseif not is_new and refilled then
+			redis.call('HSET', key, 'tokens', current_tokens, 'last_update', last_update)
+		end
 
 		local remaining = math.floor(current_tokens)
 		if remaining < 0 then remaining = 0 end
@@ -137,17 +150,14 @@ func New(cfg Config) (*Redis, error) {
 		local expireMs = windowMs * 2
 		if ttlMs > expireMs then expireMs = ttlMs end
 
-		local count = redis.call('INCRBY', windowKey, requested)
-		if count == requested or redis.call('PTTL', windowKey) == -1 then
-			redis.call('PEXPIRE', windowKey, expireMs)
-		end
-
+		local count = tonumber(redis.call('GET', windowKey) or "0")
 		local allowed = 0
-		if count <= limit then
+		if requested <= limit and count <= (limit - requested) then
 			allowed = 1
-		else
-			redis.call('DECRBY', windowKey, requested)
-			count = count - requested
+			count = redis.call('INCRBY', windowKey, requested)
+			if count == requested or redis.call('PTTL', windowKey) == -1 then
+				redis.call('PEXPIRE', windowKey, expireMs)
+			end
 		end
 
 		local remaining = limit - count
@@ -194,7 +204,7 @@ func New(cfg Config) (*Redis, error) {
 
 		local estimated = math.floor(prevCount * weight + currCount)
 		local allowed = 0
-		if (estimated + requested) <= limit then
+		if requested <= limit and estimated <= (limit - requested) then
 			allowed = 1
 			currCount = redis.call('INCRBY', currKey, requested)
 			if currCount == requested or redis.call('PTTL', currKey) == -1 then
@@ -239,7 +249,7 @@ func New(cfg Config) (*Redis, error) {
 
 		local count = redis.call('ZCARD', logKey)
 		local allowed = 0
-		if (count + requested) <= limit then
+		if requested <= limit and count <= (limit - requested) then
 			allowed = 1
 			local seqKey = logKey .. ':seq'
 			local endSeq = redis.call('INCRBY', seqKey, requested)
@@ -366,6 +376,9 @@ func (r *Redis) Set(ctx context.Context, key string, state *store.State, ttl tim
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if state == nil {
+		return errors.New("state must not be nil")
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -410,62 +423,85 @@ func scanMatching(ctx context.Context, client goredis.UniversalClient, pattern s
 	return collected, nil
 }
 
-const delBatchSize = 500
+const unlinkBatchSize = 500
 
-func deleteKeysInBatches(ctx context.Context, client goredis.UniversalClient, keys []string) error {
-	for i := 0; i < len(keys); i += delBatchSize {
-		end := i + delBatchSize
+func unlinkKeysInBatches(ctx context.Context, client goredis.UniversalClient, keys []string) error {
+	for i := 0; i < len(keys); i += unlinkBatchSize {
+		end := i + unlinkBatchSize
 		if end > len(keys) {
 			end = len(keys)
 		}
-		if err := client.Del(ctx, keys[i:end]...).Err(); err != nil {
+		if err := client.Unlink(ctx, keys[i:end]...).Err(); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func scanWindowKeys(ctx context.Context, client goredis.UniversalClient, escapedBase string) ([]string, error) {
+	// Scan only known window suffixes (:fw:* and :swc:*) instead of broad ":*" so a
+	// prefix containing "{...}" cannot collide with sibling keys (e.g., "user" vs "user:foo").
+	fwKeys, err := scanMatching(ctx, client, escapedBase+":fw:*")
+	if err != nil {
+		return nil, err
+	}
+	swcKeys, err := scanMatching(ctx, client, escapedBase+":swc:*")
+	if err != nil {
+		return nil, err
+	}
+	if len(fwKeys) == 0 && len(swcKeys) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(fwKeys)+len(swcKeys))
+	keys = append(keys, fwKeys...)
+	keys = append(keys, swcKeys...)
+	return keys, nil
+}
+
 // Reset removes all state for a key, including auxiliary keys created by different algorithms.
+// It uses batched UNLINK for non-blocking memory reclamation. Note that on large Redis Cluster
+// or Ring deployments, SCAN traverses every master/shard — avoid calling Reset on hot paths.
 func (r *Redis) Reset(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	fullKey := r.baseKey(key)
-	pattern := escapeGlob(fullKey) + ":*"
+	escapedBase := escapeGlob(fullKey)
+	staticKeys := []string{fullKey, fullKey + ":swl", fullKey + ":swl:seq"}
 
 	switch c := r.client.(type) {
 	case *goredis.ClusterClient:
 		if err := c.ForEachMaster(ctx, func(ctx context.Context, shard *goredis.Client) error {
-			keys, err := scanMatching(ctx, shard, pattern)
+			keys, err := scanWindowKeys(ctx, shard, escapedBase)
 			if err != nil {
 				return err
 			}
-			// Delete per master inside the callback to avoid CROSSSLOT errors across nodes.
-			return deleteKeysInBatches(ctx, shard, keys)
+			// Unlink per master inside the callback to avoid CROSSSLOT errors across nodes.
+			return unlinkKeysInBatches(ctx, shard, keys)
 		}); err != nil {
 			return err
 		}
-		return c.Del(ctx, fullKey).Err()
+		return c.Unlink(ctx, staticKeys...).Err()
 	case *goredis.Ring:
 		if err := c.ForEachShard(ctx, func(ctx context.Context, shard *goredis.Client) error {
-			keys, err := scanMatching(ctx, shard, pattern)
+			keys, err := scanWindowKeys(ctx, shard, escapedBase)
 			if err != nil {
 				return err
 			}
-			return deleteKeysInBatches(ctx, shard, keys)
+			return unlinkKeysInBatches(ctx, shard, keys)
 		}); err != nil {
 			return err
 		}
-		return c.Del(ctx, fullKey).Err()
+		return c.Unlink(ctx, staticKeys...).Err()
 	default:
-		keys, err := scanMatching(ctx, r.client, pattern)
+		keys, err := scanWindowKeys(ctx, r.client, escapedBase)
 		if err != nil {
 			return err
 		}
-		keysToDelete := make([]string, 0, len(keys)+1)
-		keysToDelete = append(keysToDelete, fullKey)
+		keysToDelete := make([]string, 0, len(keys)+len(staticKeys))
+		keysToDelete = append(keysToDelete, staticKeys...)
 		keysToDelete = append(keysToDelete, keys...)
-		return deleteKeysInBatches(ctx, r.client, keysToDelete)
+		return unlinkKeysInBatches(ctx, r.client, keysToDelete)
 	}
 }
 
@@ -480,8 +516,8 @@ func (r *Redis) Close() error {
 	return r.closeErr
 }
 
-func parseEvalResult(raw interface{}, now time.Time) (store.EvalResult, error) {
-	slice, ok := raw.([]interface{})
+func parseEvalResult(raw any, now time.Time) (store.EvalResult, error) {
+	slice, ok := raw.([]any)
 	if !ok || len(slice) < 4 {
 		return store.EvalResult{}, fmt.Errorf("invalid redis script result format: %v", raw)
 	}
@@ -507,6 +543,9 @@ func parseEvalResult(raw interface{}, now time.Time) (store.EvalResult, error) {
 func (r *Redis) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (store.EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return store.EvalResult{}, err
+	}
+	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return store.EvalResult{}, errors.New("token bucket rate must be finite and positive")
 	}
 	now := time.Now()
 	ttlMs := clampDurationMs(ttl, 3600*1000)
