@@ -364,4 +364,25 @@ func TestFallbackStore_NilPrimaryDoesNotScaleSecondary(t *testing.T) {
 	if allowed != 4 {
 		t.Fatalf("expected full secondary limit 4 when Primary is nil, got %d allowed", allowed)
 	}
+	if fb.BreakerState() != CircuitClosed || fb.BreakerState().String() != "CLOSED" {
+		t.Fatalf("expected CircuitClosed, got %v", fb.BreakerState())
+	}
+}
+
+func TestFallbackStore_BreakerState(t *testing.T) {
+	fb := NewFallback(FallbackConfig{
+		Primary:          &errStore{},
+		Secondary:        NewMemory(),
+		FailureThreshold: 1,
+		Cooldown:         20 * time.Millisecond,
+	})
+	defer func() { _ = fb.Close() }()
+
+	if fb.BreakerState() != CircuitClosed {
+		t.Fatalf("expected CLOSED initially, got %v", fb.BreakerState())
+	}
+	_, _ = fb.AllowFixedWindow(context.Background(), "k", 5, time.Minute, 1, time.Minute)
+	if fb.BreakerState() != CircuitOpen || fb.BreakerState().String() != "OPEN" {
+		t.Fatalf("expected OPEN after failure, got %v", fb.BreakerState())
+	}
 }

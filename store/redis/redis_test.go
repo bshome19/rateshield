@@ -330,3 +330,59 @@ func TestRedisStore_HardeningRegressions(t *testing.T) {
 		t.Errorf("Reset(user) with braced prefix deleted sibling key user:other")
 	}
 }
+
+func TestRedisStore_SlidingWindowLog_MaxInt64(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	ctx := context.Background()
+	// Seed one entry, then request math.MaxInt64: must NOT pass scientific notation to ZRANGE.
+	if res, err := s.AllowSlidingWindowLog(ctx, "swl_max", 5, time.Minute, 1, time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("seed AllowSlidingWindowLog failed: res=%+v err=%v", res, err)
+	}
+	res, err := s.AllowSlidingWindowLog(ctx, "swl_max", 5, time.Minute, math.MaxInt64, time.Minute)
+	if err != nil {
+		t.Fatalf("AllowSlidingWindowLog(MaxInt64) returned unexpected error: %v", err)
+	}
+	if res.Allowed {
+		t.Fatalf("expected AllowSlidingWindowLog(MaxInt64) to be denied")
+	}
+	if res.RetryAfter <= 0 {
+		t.Fatalf("expected positive RetryAfter, got %v", res.RetryAfter)
+	}
+}
+
+func TestRedisStore_TokenBucket_TinyRate(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	ctx := context.Background()
+	const tinyRate = 1e-12
+	if res, err := s.AllowTokenBucket(ctx, "tb_tiny", tinyRate, 1, 1, time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("seed AllowTokenBucket(tinyRate) failed: res=%+v err=%v", res, err)
+	}
+
+	before := time.Now()
+	res, err := s.AllowTokenBucket(ctx, "tb_tiny", tinyRate, 1, 1, time.Minute)
+	if err != nil {
+		t.Fatalf("AllowTokenBucket(tinyRate) returned unexpected error: %v", err)
+	}
+	if res.Allowed {
+		t.Fatalf("expected second AllowTokenBucket(tinyRate) request to be denied")
+	}
+	if res.RetryAfter < 0 {
+		t.Fatalf("expected non-negative RetryAfter, got %v", res.RetryAfter)
+	}
+	if res.ResetAt.Before(before) {
+		t.Fatalf("expected ResetAt >= %v, got %v", before, res.ResetAt)
+	}
+
+	if got := clampMillisToDuration(-1); got != 0 {
+		t.Fatalf("clampMillisToDuration(-1) = %v, want 0", got)
+	}
+	if got := clampMillisToDuration(maxDurationMs + 1); got != time.Duration(math.MaxInt64) {
+		t.Fatalf("clampMillisToDuration(overflow) = %v, want MaxInt64", got)
+	}
+}

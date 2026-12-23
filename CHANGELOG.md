@@ -5,6 +5,22 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Public `store.CircuitState` (`CircuitClosed`, `CircuitOpen`, `CircuitHalfOpen`) and `FallbackStore.BreakerState()` so external callers can observe circuit state without importing `internal/circuit`.
+
+### Changed
+- Deprecated `FallbackStore.Breaker()` (scheduled for removal in `v1.0.0` in favor of `BreakerState()`).
+- Matched `store.Memory.AllowTokenBucket` TTL behavior to Redis `tbScript`: denied requests do not extend `expiresAt`, and brand-new keys denied on arrival are not retained.
+- Excluded `e2e/` (test-only module) from the per-module coverage summary table in `.github/workflows/ci.yml` while keeping it in the `-race -shuffle=on` test loop.
+
+### Fixed
+- Short-circuited `requested > limit` before `ZRANGE` in Redis `swlScript` and switched to overflow-safe `count - (limit - requested)` math, preventing `ERR value is not an integer or out of range` on `math.MaxInt64` costs.
+- Clamped `retry_after_ms` and `reset_after_ms` to `maxDurationMs` (`math.MaxInt64 / 1e6`) in Redis `tbScript` and clamped durations in `parseEvalResult` (`clampMillisToDuration`) to prevent overflow on extreme tiny rates (e.g., `1e-12`).
+- Updated `middleware.DefaultErrorHandler` to emit HTTP `429 Too Many Requests` with `Retry-After: 1` when `result == nil` (instead of returning without writing a status code).
+- Checked the error returned by `limiter.Allow` in `examples/basic/main.go`.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

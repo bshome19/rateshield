@@ -90,7 +90,50 @@ func NewFallback(cfg FallbackConfig) *FallbackStore {
 	}
 }
 
+// CircuitState represents the public state of FallbackStore's circuit breaker.
+type CircuitState int
+
+const (
+	// CircuitClosed allows traffic to the primary store.
+	CircuitClosed CircuitState = iota
+
+	// CircuitOpen diverts traffic to the secondary store while cooling down.
+	CircuitOpen
+
+	// CircuitHalfOpen admits a single probe to test if the primary store has recovered.
+	CircuitHalfOpen
+)
+
+// String returns the human-readable circuit state name.
+func (s CircuitState) String() string {
+	switch s {
+	case CircuitClosed:
+		return "CLOSED"
+	case CircuitOpen:
+		return "OPEN"
+	case CircuitHalfOpen:
+		return "HALF_OPEN"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+// BreakerState returns the current circuit breaker state without exposing internal/circuit.
+func (fs *FallbackStore) BreakerState() CircuitState {
+	switch fs.breaker.State() {
+	case circuit.StateOpen:
+		return CircuitOpen
+	case circuit.StateHalfOpen:
+		return CircuitHalfOpen
+	default:
+		return CircuitClosed
+	}
+}
+
 // Breaker returns the internal circuit breaker instance.
+//
+// Deprecated: exposes an internal type that external callers cannot name; prefer BreakerState().
+// Scheduled for removal in v1.0.0.
 func (fs *FallbackStore) Breaker() *circuit.Breaker {
 	return fs.breaker
 }

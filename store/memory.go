@@ -270,6 +270,7 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 	now := time.Now()
 	validRate := isValidPositiveRate(rate)
 	e, ok := s.data[key]
+	isNew := false
 	switch {
 	case !ok || now.After(e.expiresAt):
 		if !ok {
@@ -280,6 +281,7 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 			lastUpd: now,
 		}
 		s.data[key] = e
+		isNew = true
 	case e.lastUpd.IsZero():
 		e.tokens = float64(capacity)
 		e.lastUpd = now
@@ -294,11 +296,13 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 		}
 	}
 
-	e.expiresAt = now.Add(ttl)
-
 	allowed := e.tokens >= float64(n)
 	if allowed {
 		e.tokens -= float64(n)
+		e.expiresAt = now.Add(ttl)
+	} else if isNew {
+		// Mirror Redis tbScript: do not retain a brand-new entry for a request denied on arrival.
+		delete(s.data, key)
 	}
 
 	remaining := int64(e.tokens)

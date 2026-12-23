@@ -69,7 +69,11 @@ func main() {
 	fmt.Println()
 
 	for i := 1; i <= 3; i++ {
-		result, _ := limiter.Allow(ctx, userKey)
+		result, err := limiter.Allow(ctx, userKey)
+		if err != nil {
+			log.Printf("Error: %v", err)
+			continue
+		}
 		status := "✅ ALLOWED"
 		if !result.Allowed {
 			status = "❌ DENIED"
