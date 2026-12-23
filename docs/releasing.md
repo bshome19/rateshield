@@ -1,11 +1,12 @@
 # Releasing `rateshield` (Multi-Module Workflow)
 
-`rateshield` ships a zero-dependency root module plus five independent published sub-modules (`store/redis`, `middleware/chi`, `middleware/echo`, `middleware/fiber`, `middleware/gin`). Because Go requires per-module tags and ignores `replace` directives in transitive dependencies, releases use two PRs and three `Makefile` commands (plus `.github/workflows/release.yml`, which automatically publishes the GitHub Release when a root tag is pushed):
+`rateshield` ships a zero-dependency root module plus five independent published sub-modules (`store/redis`, `middleware/chi`, `middleware/echo`, `middleware/fiber`, `middleware/gin`). Because Go requires per-module tags and ignores `replace` directives in transitive dependencies, releases use two PRs and four `Makefile` commands (plus `.github/workflows/release.yml`, which automatically publishes the GitHub Release when a root tag is pushed):
 
 1. Stamp `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md` on your feature/fix PR and merge into `main`.
 2. `make release-root VERSION=vX.Y.Z` — tags & pushes root (triggering `.github/workflows/release.yml`) and waits for `proxy.golang.org` to index it.
 3. `make release-bump VERSION=vX.Y.Z` — creates a PR branch bumping all sub-modules to `vX.Y.Z`, tidies/tests every module, verifies no `replace` directives leaked into published sub-modules, and pushes the branch. Merge that PR into `main`.
 4. `make release-submodules VERSION=vX.Y.Z` — pulls `main`, tags & pushes all five published sub-modules, and warms `proxy.golang.org`.
+5. `make release-verify VERSION=vX.Y.Z` — smoke-tests the published modules from `proxy.golang.org` / `sum.golang.org` in a clean temporary `GOMODCACHE` (asserting zero external dependencies for the core module and exact versions for all selected sub-modules).
 
 Internal modules (`e2e` and `examples`) stay **untagged** with local `replace` directives so PR CI always tests the working tree.
 
@@ -56,6 +57,16 @@ This pulls `main`, confirms each published sub-module requires `v0.3.0` with no 
 *(To tag a subset, override `RELEASE_SUBMODULES="store/redis"`.)*
 
 Do **not** tag `e2e` or `examples`.
+
+### Step 4: Verify Published Modules from `proxy.golang.org`
+```bash
+make release-verify VERSION=v0.3.0
+```
+This is read-only and runs in a temporary directory with `GOWORK=off`, strict `GOPROXY=https://proxy.golang.org`, `GOSUMDB=sum.golang.org`, and an isolated `GOMODCACHE`. It verifies that:
+- The root module imports all four core packages (`rateshield`, `algorithms`, `middleware`, `store`) at `v0.3.0` with zero external dependencies.
+- All modules in `RELEASE_SUBMODULES` resolve, tidy, and compile together with the root module at exactly `v0.3.0`.
+
+*(For a root-only patch, pass `RELEASE_SUBMODULES=""`; for a single sub-module patch, pass `RELEASE_SUBMODULES="store/redis"`. If a newly pushed sub-module returns `not found`, wait 30–60 seconds for proxy indexing and re-run.)*
 
 ---
 

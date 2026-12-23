@@ -2,7 +2,8 @@ SHELL := /usr/bin/env bash
 .SHELLFLAGS := -euo pipefail -c
 
 .PHONY: help test test-race fuzz bench bench-all fmt-check vet lint vuln build check \
-        clean cover profile release-check release-root release-bump release-submodules
+        clean cover profile release-check release-root release-bump release-submodules \
+        release-verify
 
 MOD_ROOT             := github.com/bshome19/rateshield
 PUBLISHED_SUBMODULES := store/redis middleware/chi middleware/echo middleware/fiber middleware/gin
@@ -32,10 +33,11 @@ help:
 	@echo "  make release-root VERSION=v0.3.0        Tag & push root, wait for proxy.golang.org"
 	@echo "  make release-bump VERSION=v0.3.0        Create & push sub-module bump PR branch"
 	@echo "  make release-submodules VERSION=v0.3.0  Tag & push published sub-modules on main"
+	@echo "  make release-verify VERSION=v0.3.0      Smoke-test published modules from proxy"
 	@echo ""
 	@echo "Optional overrides:"
 	@echo "  SKIP_CHANGELOG_CHECK=1                  Allow release-root without a CHANGELOG header"
-	@echo "  RELEASE_SUBMODULES=\"store/redis\"        Tag a subset in release-submodules"
+	@echo "  RELEASE_SUBMODULES=\"store/redis\"        Target a subset (or \"\" for root-only verify)"
 	@echo "  PROXY_RETRIES=24                        Adjust proxy.golang.org wait attempts (5s each)"
 
 # Run all tests across all testable modules
@@ -271,3 +273,92 @@ release-submodules: release-check
 		curl -fsS "https://proxy.golang.org/$(MOD_ROOT)/$$mod/@v/$$ver.info" >/dev/null || true; \
 	done; \
 	git tag -l "*$$ver"
+
+# Step 4: Verify published root + sub-modules install and build cleanly from proxy.golang.org
+release-verify:
+	@ver="$(VERSION)"; \
+	if [[ -z "$$ver" ]]; then \
+		echo "ERROR: VERSION is required (e.g., make release-verify VERSION=v0.3.0)" >&2; \
+		exit 1; \
+	fi; \
+	if ! [[ "$$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$ ]]; then \
+		echo "ERROR: VERSION '$$ver' must match Go SemVer vX.Y.Z or vX.Y.Z-prerelease" >&2; \
+		exit 1; \
+	fi; \
+	for mod in $(RELEASE_SUBMODULES); do \
+		case " $(PUBLISHED_SUBMODULES) " in \
+			*" $$mod "*) ;; \
+			*) echo "ERROR: '$$mod' is not in PUBLISHED_SUBMODULES ($(PUBLISHED_SUBMODULES))." >&2; exit 1 ;; \
+		esac; \
+	done; \
+	tmp="$$(mktemp -d)"; \
+	trap 'GOMODCACHE="$${tmp}/modcache" go clean -modcache 2>/dev/null || true; rm -rf "$${tmp}"' EXIT; \
+	export GOPROXY="https://proxy.golang.org"; \
+	export GOSUMDB="sum.golang.org"; \
+	export GOPRIVATE=""; \
+	export GOWORK="off"; \
+	export GOMODCACHE="$$tmp/modcache"; \
+	mkdir -p "$$tmp/core"; \
+	printf '%s\n' \
+		'package main' \
+		'import (' \
+		'	_ "$(MOD_ROOT)"' \
+		'	_ "$(MOD_ROOT)/algorithms"' \
+		'	_ "$(MOD_ROOT)/middleware"' \
+		'	_ "$(MOD_ROOT)/store"' \
+		')' \
+		'func main() {}' > "$$tmp/core/main.go"; \
+	echo "==> Verifying core module $(MOD_ROOT)@$$ver (zero external deps)"; \
+	( \
+		cd "$$tmp/core" && \
+		go mod init verifycore >/dev/null && \
+		go get "$(MOD_ROOT)@$$ver" && \
+		go mod tidy && \
+		go build . && \
+		deps="$$(go list -m all)" && \
+		echo "$$deps" && \
+		dep_count="$$(echo "$$deps" | wc -l | tr -d ' ')" && \
+		if [[ "$$dep_count" -ne 2 ]]; then \
+			echo "ERROR: core module pulled unexpected external dependencies" >&2; \
+			exit 1; \
+		fi && \
+		actual="$$(go list -m -f '{{.Version}}' "$(MOD_ROOT)")" && \
+		if [[ "$$actual" != "$$ver" ]]; then \
+			echo "ERROR: $(MOD_ROOT) resolved to $$actual, expected $$ver" >&2; \
+			exit 1; \
+		fi \
+	); \
+	if [[ -n "$(strip $(RELEASE_SUBMODULES))" ]]; then \
+		mkdir -p "$$tmp/all"; \
+		{ \
+			echo 'package main'; \
+			echo 'import ('; \
+			echo '	_ "$(MOD_ROOT)"'; \
+			for mod in $(RELEASE_SUBMODULES); do \
+				echo "	_ \"$(MOD_ROOT)/$$mod\""; \
+			done; \
+			echo ')'; \
+			echo 'func main() {}'; \
+		} > "$$tmp/all/main.go"; \
+		echo "==> Verifying sub-modules at $$ver: $(RELEASE_SUBMODULES)"; \
+		( \
+			cd "$$tmp/all" && \
+			go mod init verifyall >/dev/null && \
+			pkgs=("$(MOD_ROOT)@$$ver") && \
+			for mod in $(RELEASE_SUBMODULES); do \
+				pkgs+=("$(MOD_ROOT)/$$mod@$$ver"); \
+			done && \
+			go get "$${pkgs[@]}" && \
+			go mod tidy && \
+			go build . && \
+			for mod in "$(MOD_ROOT)" $(patsubst %,$(MOD_ROOT)/%,$(RELEASE_SUBMODULES)); do \
+				actual="$$(go list -m -f '{{.Version}}' "$$mod")"; \
+				echo "$$mod $$actual"; \
+				if [[ "$$actual" != "$$ver" ]]; then \
+					echo "ERROR: $$mod resolved to $$actual, expected $$ver" >&2; \
+					exit 1; \
+				fi; \
+			done \
+		); \
+	fi; \
+	echo "==> PASS: $(MOD_ROOT) $$ver verified cleanly from proxy.golang.org"
