@@ -1,9 +1,11 @@
 # Releasing `rateshield` (Multi-Module Workflow)
 
-`rateshield` ships a zero-dependency root module plus five independent published sub-modules (`store/redis`, `middleware/chi`, `middleware/echo`, `middleware/fiber`, `middleware/gin`). Because Go requires per-module tags and ignores `replace` directives in transitive dependencies, always release in two PRs:
+`rateshield` ships a zero-dependency root module plus five independent published sub-modules (`store/redis`, `middleware/chi`, `middleware/echo`, `middleware/fiber`, `middleware/gin`). Because Go requires per-module tags and ignores `replace` directives in transitive dependencies, releases use two PRs and three `Makefile` commands (plus `.github/workflows/release.yml`, which automatically publishes the GitHub Release when a root tag is pushed):
 
-1. **Feature / Fix PR** → merge → **tag root module first**
-2. **Sub-module version bump PR** → merge → **tag all published sub-modules**
+1. Stamp `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md` on your feature/fix PR and merge into `main`.
+2. `make release-root VERSION=vX.Y.Z` — tags & pushes root (triggering `.github/workflows/release.yml`) and waits for `proxy.golang.org` to index it.
+3. `make release-bump VERSION=vX.Y.Z` — creates a PR branch bumping all sub-modules to `vX.Y.Z`, tidies/tests every module, verifies no `replace` directives leaked into published sub-modules, and pushes the branch. Merge that PR into `main`.
+4. `make release-submodules VERSION=vX.Y.Z` — pulls `main`, tags & pushes all five published sub-modules, and warms `proxy.golang.org`.
 
 Internal modules (`e2e` and `examples`) stay **untagged** with local `replace` directives so PR CI always tests the working tree.
 
@@ -11,161 +13,61 @@ Internal modules (`e2e` and `examples`) stay **untagged** with local `replace` d
 
 ## Prerequisites
 
-- Choose the next SemVer version (`VERSION`, e.g., `v0.2.1` for patches or `v0.3.0` for new exported APIs like `store.CircuitState` / `BreakerState()`).
-- Ensure your local git config (`user.name` / `user.email`) is configured for this repository.
+- Local git identity (`user.name` / `user.email`) configured for this repository.
+- `bash`, `curl`, `git`, and Go (`1.26+` for sub-modules; core and `middleware/chi` require `1.24+`).
+- Optional: `golangci-lint` (`v2.15.0`) and `govulncheck` (`v1.11.0`) for `make lint` / `make vuln`.
 
 ---
 
-## Step 1: Verify Locally
+## Quick Release Flow
 
-Run from the repository root:
+### Step 0: Prepare & Merge the Feature/Fix PR
+1. Stamp `CHANGELOG.md` by renaming `## [Unreleased]` to `## [0.3.0] - YYYY-MM-DD`.
+2. Run local checks:
+   ```bash
+   make check
+   make lint   # or: make lint GOLANGCI_LINT="$(go env GOPATH)/bin/golangci-lint"
+   make fuzz
+   ```
+3. Push a PR branch, wait for CI to pass, and merge into `main`.
 
+### Step 1: Tag Root & Publish GitHub Release
 ```bash
-gofmt -l .
-
-# Core + published sub-modules + e2e
-for mod in . store/redis middleware/chi middleware/echo middleware/fiber middleware/gin e2e; do
-  echo "==> $mod"
-  (cd "$mod" && go mod verify && go vet ./... && go build ./... && go test -race -shuffle=on -count=1 ./...) || exit 1
-done
-
-# Examples (build-only)
-(cd examples && go mod verify && go vet ./... && go build ./...)
-
-# Confirm zero-alloc hot paths remain 0 B/op, 0 allocs/op
-go test -run='^$' -bench=ZeroAlloc -benchmem -benchtime=500ms ./algorithms
+make release-root VERSION=v0.3.0
 ```
+This pulls `main` (`--ff-only`), checks `CHANGELOG.md` for `## [0.3.0]`, checks local and remote tags, creates/pushes annotated tag `v0.3.0`, triggers `.github/workflows/release.yml` (which verifies the core module on Go `1.24.x`, extracts notes from `CHANGELOG.md`, and publishes the GitHub Release), and polls `proxy.golang.org` until indexed.
 
----
+*(Pass `SKIP_CHANGELOG_CHECK=1` only for emergency hotfixes without a `CHANGELOG.md` section, or `PROXY_RETRIES=24` for slower indexing.)*
 
-## Step 2: Create a PR Branch, Commit & Push Changes
-
-Because `main` is branch-protected, never commit or push directly to `main`.
-
+### Step 2: Bump All Sub-Modules (PR Branch)
 ```bash
-git checkout -b fix/v0.2.1-redis-and-polish
-git add -A
-
-git commit -m "fix: harden Redis swl/tb edge cases, add BreakerState, and polish middleware/CI"
-
-# Verify author and committer identity before pushing
-git log -n 1 --format="%h %an <%ae> | %cn <%ce>"
-
-git push -u origin fix/v0.2.1-redis-and-polish
+make release-bump VERSION=v0.3.0
 ```
+This creates `chore/release-submodules-v0.3.0` from `main`, runs `go mod edit -require=github.com/bshome19/rateshield@v0.3.0` across all sub-modules, runs `go mod tidy`, `go mod verify`, and `go test -race -shuffle=on -count=1 ./...` (plus `go build ./...` on `examples`), verifies no `replace` directives exist in published sub-modules, commits, prints the author/committer identity, and pushes the branch.
 
-Open a PR on GitHub using the link printed by `git push`:
-- Wait for all required CI checks to pass (`Code Quality & Security Scan`, `Test & Coverage (Go 1.26.x)`, `Test & Coverage (Go stable)`, and `Test Core Module (Go 1.24.x)`).
-- Fix any findings on the same branch, then **merge** the PR into `main`.
+Open the PR printed by `git push`, wait for CI to turn green, and merge into `main`.
 
----
-
-## Step 3: Pull `main` and Tag the Root Module First
-
-The root tag **must** exist on `origin` before sub-modules can `require` it without `replace` directives.
-
+### Step 3: Tag All Published Sub-Modules
 ```bash
-VERSION=v0.2.1
-
-git checkout main
-git pull origin main
-git log -n 3 --oneline
-
-git tag -a "$VERSION" -m "$VERSION: release summary"
-
-git push origin "$VERSION"
+make release-submodules VERSION=v0.3.0
 ```
+This pulls `main`, confirms each published sub-module requires `v0.3.0` with no `replace` directives, creates and pushes `store/redis/v0.3.0` and `middleware/{chi,echo,fiber,gin}/v0.3.0`, and warms `proxy.golang.org`.
 
-*(Confirm `git tag -l` shows `$VERSION` and verify `origin` accepted the tag.)*
-
----
-
-## Step 4: Bump Sub-Modules & `CHANGELOG.md` in a Second PR
-
-Create a clean release-bump branch from the newly tagged `main`:
-
-```bash
-VERSION=v0.2.1
-PREV=v0.2.0
-TODAY=$(date +%Y-%m-%d)
-
-git checkout -b "chore/release-submodules-$VERSION"
-```
-
-1. In each published sub-module `go.mod` (`store/redis`, `middleware/chi`, `middleware/echo`, `middleware/fiber`, `middleware/gin`):
-   - Confirm there are **no** `replace` directives.
-   - Update `github.com/bshome19/rateshield $PREV` → `github.com/bshome19/rateshield $VERSION`.
-2. In internal modules (`e2e/go.mod`, `examples/go.mod`):
-   - Update `github.com/bshome19/rateshield $PREV` → `github.com/bshome19/rateshield $VERSION`.
-   - **Keep** their local `replace` directives pointing at `..`, `../store/redis`, and `../middleware/*`.
-3. In `CHANGELOG.md`, change `## [Unreleased]` to `## [0.2.1] - <YYYY-MM-DD>`.
-
-Tidy, verify, and test every sub-module against the published root tag:
-
-```bash
-for mod in store/redis middleware/chi middleware/echo middleware/fiber middleware/gin e2e; do
-  echo "==> $mod"
-  (cd "$mod" && go mod tidy && go mod verify && go test -race -shuffle=on -count=1 ./...) || exit 1
-done
-
-(cd examples && go mod tidy && go mod verify && go build ./...)
-```
-
-*(If `proxy.golang.org` has not indexed the brand-new root tag yet, wait ~30s or temporarily prefix `GOPRIVATE=github.com/bshome19/rateshield` during `go mod tidy`.)*
-
-Commit and push the bump PR branch:
-
-```bash
-git add -A
-git commit -m "chore(release): require rateshield $VERSION across sub-modules"
-git log -n 1 --format="%h %an <%ae> | %cn <%ce>"
-git push -u origin "chore/release-submodules-$VERSION"
-```
-
-Open the PR, wait for CI to turn green, and **merge** it into `main`.
-
----
-
-## Step 5: Pull `main` and Tag All Published Sub-Modules
-
-Only tag sub-modules **after** the bump PR is merged into `main` so tags sit on `main` and contain no `replace` directives.
-
-```bash
-VERSION=v0.2.1
-
-git checkout main
-git pull origin main
-git log -n 3 --oneline
-
-for mod in store/redis middleware/chi middleware/echo middleware/fiber middleware/gin; do
-  git tag -a "$mod/$VERSION" -m "$mod $VERSION"
-done
-
-git push origin \
-  "store/redis/$VERSION" \
-  "middleware/chi/$VERSION" \
-  "middleware/echo/$VERSION" \
-  "middleware/fiber/$VERSION" \
-  "middleware/gin/$VERSION"
-
-git tag -l
-```
+*(To tag a subset, override `RELEASE_SUBMODULES="store/redis"`.)*
 
 Do **not** tag `e2e` or `examples`.
 
 ---
 
-## Step 6: Consumer Install Commands
-
-Replace `v0.2.1` with the version you just published:
+## Consumer Install Commands
 
 ```bash
-go get github.com/bshome19/rateshield@v0.2.1                  # Go 1.24+ (zero deps)
-go get github.com/bshome19/rateshield/middleware/chi@v0.2.1   # Go 1.24+
-go get github.com/bshome19/rateshield/store/redis@v0.2.1      # Go 1.26+
-go get github.com/bshome19/rateshield/middleware/echo@v0.2.1  # Go 1.26+
-go get github.com/bshome19/rateshield/middleware/fiber@v0.2.1 # Go 1.26+
-go get github.com/bshome19/rateshield/middleware/gin@v0.2.1   # Go 1.26+
+go get github.com/bshome19/rateshield@v0.3.0           # Go 1.24+ (zero deps)
+go get github.com/bshome19/rateshield/middleware/chi   # Go 1.24+ (latest)
+go get github.com/bshome19/rateshield/store/redis      # Go 1.26+ (latest)
+go get github.com/bshome19/rateshield/middleware/echo  # Go 1.26+ (latest)
+go get github.com/bshome19/rateshield/middleware/fiber # Go 1.26+ (latest)
+go get github.com/bshome19/rateshield/middleware/gin   # Go 1.26+ (latest)
 ```
 
 ---
@@ -173,6 +75,6 @@ go get github.com/bshome19/rateshield/middleware/gin@v0.2.1   # Go 1.26+
 ## Quick Troubleshooting
 
 - **Stale required checks on a PR:** If CI renames or removes a matrix job, update **Settings → Branches / Rulesets** for `main` to remove old check names and add the current ones.
-- **`go mod tidy` fails with `unknown revision`:** Confirm you pushed the root tag (`git ls-remote --tags origin`) and wait briefly for `proxy.golang.org` to index it.
-- **`e2e` or `examples` complains `updates to go.mod needed`:** Sub-module `require` bumps propagate through MVS; run `go mod tidy` inside `e2e/` and `examples/` too (Step 4 already includes this).
-- **Never move a published tag:** If a bug slips into a release, publish a new patch tag (`v0.2.2`) rather than force-pushing an existing tag, because the Go checksum database (`sum.golang.org`) caches tags immutably.
+- **`proxy.golang.org` timeout:** Re-run with `PROXY_RETRIES=24` or verify the tag exists remotely (`git ls-remote --tags origin`).
+- **Pre-releases (e.g., `v0.3.0-rc.1`):** Supported by both `Makefile` and `.github/workflows/release.yml` (marked `--prerelease` on GitHub and skips the `origin/main` ancestor check).
+- **Never move a published tag:** Publish a new patch tag instead of force-pushing an existing tag, because `sum.golang.org` caches tags immutably.
