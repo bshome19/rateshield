@@ -131,6 +131,7 @@ func (fs *FallbackStore) BreakerState() CircuitState {
 }
 
 // Breaker returns the internal circuit breaker instance.
+//
 // Deprecated: exposes an internal type that external callers cannot name; prefer BreakerState().
 // Scheduled for removal in v1.0.0.
 func (fs *FallbackStore) Breaker() *circuit.Breaker {
