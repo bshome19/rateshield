@@ -8,7 +8,6 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/bshome19/rateshield/algorithms"
-	"github.com/bshome19/rateshield/internal/circuit"
 	"github.com/bshome19/rateshield/store"
 	rstore "github.com/bshome19/rateshield/store/redis"
 	"github.com/redis/go-redis/v9"
@@ -88,8 +87,8 @@ func TestE2E_ChaosRedisOutageFailover(t *testing.T) {
 	if errorCallbackCount.Load() == 0 {
 		t.Errorf("Expected OnPrimaryError callback to be triggered during chaos event")
 	}
-	if fallbackStore.Breaker().State() != circuit.StateOpen {
-		t.Fatalf("expected breaker OPEN after Redis outage, got %v", fallbackStore.Breaker().State())
+	if fallbackStore.BreakerState() != store.CircuitOpen {
+		t.Fatalf("expected breaker OPEN after Redis outage, got %v", fallbackStore.BreakerState())
 	}
 
 	// 4. RECOVERY: Restart miniredis on the same address and wait for half-open cooldown.
@@ -105,7 +104,7 @@ func TestE2E_ChaosRedisOutageFailover(t *testing.T) {
 	if err != nil || !res.Allowed {
 		t.Fatalf("expected recovery probe to succeed, got res=%+v err=%v", res, err)
 	}
-	if fallbackStore.Breaker().State() != circuit.StateClosed {
-		t.Fatalf("expected breaker CLOSED after recovery probe, got %v", fallbackStore.Breaker().State())
+	if fallbackStore.BreakerState() != store.CircuitClosed {
+		t.Fatalf("expected breaker CLOSED after recovery probe, got %v", fallbackStore.BreakerState())
 	}
 }
