@@ -629,7 +629,13 @@ func TestDefaultErrorHandler_NilResult(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	DefaultErrorHandler(rr, req, nil)
-	if rr.Body.Len() != 0 {
-		t.Errorf("expected empty body for nil result, got %q", rr.Body.String())
+	if rr.Code != http.StatusTooManyRequests {
+		t.Errorf("expected status 429 for nil result, got %d", rr.Code)
+	}
+	if rr.Header().Get("Retry-After") != "1" {
+		t.Errorf("expected Retry-After: 1 for nil result, got %q", rr.Header().Get("Retry-After"))
+	}
+	if got := rr.Body.String(); got != `{"error":"rate limit exceeded","retry_after":1}` {
+		t.Errorf("unexpected body for nil result: %q", got)
 	}
 }

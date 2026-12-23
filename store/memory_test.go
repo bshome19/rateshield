@@ -620,6 +620,35 @@ func TestMemory_HardeningRegressions(t *testing.T) {
 	if res, err := m.AllowSlidingWindowLog(ctx, "swl_zero_win", 1, 0, 1, time.Second); err != nil || !res.Allowed {
 		t.Fatalf("swl_zero_win: res=%+v err=%v", res, err)
 	}
+
+	// TokenBucket denied on arrival does not retain an entry, and denied without refill does not extend TTL.
+	if res, err := m.AllowTokenBucket(ctx, "tb_denied_new", 1, 1, 5, time.Minute); err != nil || res.Allowed {
+		t.Fatalf("tb_denied_new: res=%+v err=%v", res, err)
+	}
+	newSh := m.getShard("tb_denied_new")
+	newSh.mu.Lock()
+	_, exists := newSh.data["tb_denied_new"]
+	newSh.mu.Unlock()
+	if exists {
+		t.Fatalf("expected brand-new denied TokenBucket key not to be retained")
+	}
+
+	if res, err := m.AllowTokenBucket(ctx, "tb_no_extend", 1, 1, 1, 30*time.Second); err != nil || !res.Allowed {
+		t.Fatalf("tb_no_extend seed: res=%+v err=%v", res, err)
+	}
+	extSh := m.getShard("tb_no_extend")
+	extSh.mu.Lock()
+	origExpiry := extSh.data["tb_no_extend"].expiresAt
+	extSh.mu.Unlock()
+	if res, err := m.AllowTokenBucket(ctx, "tb_no_extend", 1, 1, 1, 10*time.Minute); err != nil || res.Allowed {
+		t.Fatalf("tb_no_extend denied: res=%+v err=%v", res, err)
+	}
+	extSh.mu.Lock()
+	afterExpiry := extSh.data["tb_no_extend"].expiresAt
+	extSh.mu.Unlock()
+	if afterExpiry.After(origExpiry) {
+		t.Fatalf("denied TokenBucket request extended expiresAt from %v to %v", origExpiry, afterExpiry)
+	}
 }
 
 func TestMemory_Int64OverflowProtection(t *testing.T) {

@@ -115,10 +115,17 @@ func New(cfg Config) (*Redis, error) {
 		local remaining = math.floor(current_tokens)
 		if remaining < 0 then remaining = 0 end
 
+		local maxDurationMs = 9223372036854 -- math.MaxInt64 / 1e6; exact in Lua 5.1 IEEE-754 double (< 2^53)
+
 		local retry_after_ms = 0
 		if allowed == 0 and rate > 0 then
 			local needed = requested - current_tokens
 			retry_after_ms = math.ceil((needed / rate) * 1000)
+			if retry_after_ms ~= retry_after_ms or retry_after_ms > maxDurationMs then
+				retry_after_ms = maxDurationMs
+			elseif retry_after_ms < 0 then
+				retry_after_ms = 0
+			end
 		end
 
 		local reset_after_ms = 0
@@ -126,6 +133,11 @@ func New(cfg Config) (*Redis, error) {
 			local missing_tokens = capacity - current_tokens
 			if missing_tokens < 0 then missing_tokens = 0 end
 			reset_after_ms = math.ceil((missing_tokens / rate) * 1000)
+			if reset_after_ms ~= reset_after_ms or reset_after_ms > maxDurationMs then
+				reset_after_ms = maxDurationMs
+			elseif reset_after_ms < 0 then
+				reset_after_ms = 0
+			end
 		end
 
 		return {allowed, remaining, reset_after_ms, retry_after_ms}
@@ -267,15 +279,20 @@ func New(cfg Config) (*Redis, error) {
 
 		local retry_after_ms = 0
 		if allowed == 0 then
-			local needed_to_expire = (count + requested) - limit
-			if needed_to_expire < 1 then needed_to_expire = 1 end
-			local oldest = redis.call('ZRANGE', logKey, needed_to_expire - 1, needed_to_expire - 1, 'WITHSCORES')
-			if #oldest > 1 then
-				local oldestTime = tonumber(oldest[2])
-				retry_after_ms = (oldestTime + windowMs) - now
-				if retry_after_ms < 0 then retry_after_ms = 0 end
-			else
+			if requested > limit then
 				retry_after_ms = windowMs
+			else
+				-- Since !allowed and requested <= limit, 1 <= count-(limit-requested) <= count.
+				local needed_to_expire = count - (limit - requested)
+				if needed_to_expire < 1 then needed_to_expire = 1 end
+				local oldest = redis.call('ZRANGE', logKey, needed_to_expire - 1, needed_to_expire - 1, 'WITHSCORES')
+				if #oldest > 1 then
+					local oldestTime = tonumber(oldest[2])
+					retry_after_ms = (oldestTime + windowMs) - now
+					if retry_after_ms < 0 then retry_after_ms = 0 end
+				else
+					retry_after_ms = windowMs
+				end
 			end
 		end
 
@@ -516,6 +533,18 @@ func (r *Redis) Close() error {
 	return r.closeErr
 }
 
+const maxDurationMs = int64(math.MaxInt64 / int64(time.Millisecond))
+
+func clampMillisToDuration(ms int64) time.Duration {
+	if ms <= 0 {
+		return 0
+	}
+	if ms >= maxDurationMs {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 func parseEvalResult(raw any, now time.Time) (store.EvalResult, error) {
 	slice, ok := raw.([]any)
 	if !ok || len(slice) < 4 {
@@ -534,8 +563,8 @@ func parseEvalResult(raw any, now time.Time) (store.EvalResult, error) {
 	return store.EvalResult{
 		Allowed:    allowedInt == 1,
 		Remaining:  remaining,
-		ResetAt:    now.Add(time.Duration(resetMs) * time.Millisecond),
-		RetryAfter: time.Duration(retryMs) * time.Millisecond,
+		ResetAt:    now.Add(clampMillisToDuration(resetMs)),
+		RetryAfter: clampMillisToDuration(retryMs),
 	}, nil
 }
 

@@ -99,11 +99,12 @@ func SetRateLimitHeadersValue(w http.ResponseWriter, result rateshield.Result) {
 }
 
 // DefaultErrorHandler writes a standard 429 JSON error response with Retry-After header.
+// When result is nil, Retry-After defaults to 1 second and HTTP 429 is still emitted.
 func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
-	if result == nil {
-		return
+	retryAfterSec := int64(1)
+	if result != nil {
+		retryAfterSec = FormatDeniedRetryAfterSeconds(result.RetryAfter)
 	}
-	retryAfterSec := FormatDeniedRetryAfterSeconds(result.RetryAfter)
 	var numBuf [20]byte
 	retryStr := string(strconv.AppendInt(numBuf[:0], retryAfterSec, 10))
 	w.Header().Set("Content-Type", "application/json")

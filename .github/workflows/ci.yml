@@ -113,11 +113,13 @@ jobs:
         run: |
           mkdir -p coverage
           go test -v -race -shuffle=on -coverprofile=coverage/root.out -covermode=atomic ./...
-          for mod in store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e; do
+          for mod in store/redis middleware/gin middleware/fiber middleware/echo middleware/chi; do
             echo "==> Testing module: $mod"
             slug=$(echo "$mod" | tr '/' '-')
             (cd "$mod" && go test -v -race -shuffle=on -coverprofile="$GITHUB_WORKSPACE/coverage/${slug}.out" -covermode=atomic ./...)
           done
+          echo "==> Testing module: e2e"
+          (cd e2e && go test -v -race -shuffle=on ./...)
 
       - name: Generate Coverage Report
         run: |
@@ -130,7 +132,7 @@ jobs:
           echo "| Module | Total Coverage |" >> $GITHUB_STEP_SUMMARY
           echo "| :--- | :---: |" >> $GITHUB_STEP_SUMMARY
           echo "| \`.\` | \`$COVERAGE\` |" >> $GITHUB_STEP_SUMMARY
-          for mod in store/redis middleware/gin middleware/fiber middleware/echo middleware/chi e2e; do
+          for mod in store/redis middleware/gin middleware/fiber middleware/echo middleware/chi; do
             slug=$(echo "$mod" | tr '/' '-')
             pct=$(go tool cover -func="coverage/${slug}.out" | grep total | awk '{print $3}')
             echo "| \`$mod\` | \`$pct\` |" >> $GITHUB_STEP_SUMMARY
