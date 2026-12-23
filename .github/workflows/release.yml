@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+      - '!*/*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Publish GitHub Release (${{ github.ref_name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Validate Root SemVer Tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Tag '$TAG' is not a valid Go module SemVer tag (expected vX.Y.Z or vX.Y.Z-prerelease)." >&2
+            exit 1
+          fi
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure Stable Tag Is on main
+        if: "!contains(github.ref_name, '-')"
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" FETCH_HEAD; then
+            echo "ERROR: Stable release tag '${GITHUB_REF_NAME}' (${GITHUB_SHA}) is not reachable from origin/main." >&2
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+
+      - name: Verify Core Module
+        run: |
+          go mod verify
+          go vet ./...
+          go test -race -shuffle=on -count=1 ./...
+
+      - name: Extract Changelog Notes
+        id: notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+
+          # Exact string prefix match avoids regex dot/hyphen escaping issues in awk.
+          awk -v header="## [${VER}]" '
+            index($0, header) == 1 { found=1; next }
+            found && index($0, "## [") == 1 { exit }
+            found { lines[++n] = $0 }
+            END {
+              start = 1
+              while (start <= n && lines[start] ~ /^[[:space:]]*$/) start++
+              stop = n
+              while (stop >= start && lines[stop] ~ /^[[:space:]]*$/) stop--
+              for (i = start; i <= stop; i++) print lines[i]
+            }
+          ' CHANGELOG.md > release_notes.md
+
+          if [[ -s release_notes.md ]]; then
+            {
+              echo ""
+              echo "---"
+              echo ""
+              echo "### Installation"
+              echo ""
+              echo '```bash'
+              echo "go get github.com/bshome19/rateshield@${TAG}           # Go 1.24+ (zero external deps)"
+              echo "go get github.com/bshome19/rateshield/middleware/chi   # Go 1.24+ (latest)"
+              echo "go get github.com/bshome19/rateshield/store/redis      # Go 1.26+ (latest)"
+              echo "go get github.com/bshome19/rateshield/middleware/echo  # Go 1.26+ (latest)"
+              echo "go get github.com/bshome19/rateshield/middleware/fiber # Go 1.26+ (latest)"
+              echo "go get github.com/bshome19/rateshield/middleware/gin   # Go 1.26+ (latest)"
+              echo '```'
+              echo ""
+              echo "> Note: Sub-modules are tagged independently after the version bump PR merges (and unchanged sub-modules may not receive a tag for every root patch release)."
+            } >> release_notes.md
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "WARNING: No '## [${VER}]' section found in CHANGELOG.md; falling back to GitHub auto-generated notes."
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping."
+            exit 0
+          fi
+
+          ARGS=(release create "$TAG" --title "rateshield $TAG" --verify-tag)
+
+          if [[ "$TAG" == *-* ]]; then
+            ARGS+=(--prerelease)
+          fi
+
+          if [[ "${{ steps.notes.outputs.has_notes }}" == "true" ]]; then
+            ARGS+=(--notes-file release_notes.md)
+          else
+            ARGS+=(--generate-notes)
+          fi
+
+          gh "${ARGS[@]}"
+
+      - name: Warm Go Module Proxy
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          curl -fsS "https://proxy.golang.org/github.com/bshome19/rateshield/@v/${TAG}.info" >/dev/null || true
