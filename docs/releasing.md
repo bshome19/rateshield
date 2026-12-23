@@ -12,9 +12,7 @@ Internal modules (`e2e` and `examples`) stay **untagged** with local `replace` d
 ## Prerequisites
 
 - Choose the next SemVer version (`VERSION`, e.g., `v0.2.1` for patches or `v0.3.0` for new exported APIs like `store.CircuitState` / `BreakerState()`).
-- Ensure `git` uses your personal identity:
-  - `user.name="Bishweshwar"`
-  - `user.email="bshome19@gmail.com"`
+- Ensure your local git config (`user.name` / `user.email`) is configured for this repository.
 
 ---
 
@@ -48,8 +46,7 @@ Because `main` is branch-protected, never commit or push directly to `main`.
 git checkout -b fix/v0.2.1-redis-and-polish
 git add -A
 
-git -c user.name="Bishweshwar" -c user.email="bshome19@gmail.com" \
-  commit -m "fix: harden Redis swl/tb edge cases, add BreakerState, and polish middleware/CI"
+git commit -m "fix: harden Redis swl/tb edge cases, add BreakerState, and polish middleware/CI"
 
 # Verify author and committer identity before pushing
 git log -n 1 --format="%h %an <%ae> | %cn <%ce>"
@@ -74,8 +71,7 @@ git checkout main
 git pull origin main
 git log -n 3 --oneline
 
-git -c user.name="Bishweshwar" -c user.email="bshome19@gmail.com" \
-  tag -a "$VERSION" -m "$VERSION: release summary"
+git tag -a "$VERSION" -m "$VERSION: release summary"
 
 git push origin "$VERSION"
 ```
@@ -121,8 +117,7 @@ Commit and push the bump PR branch:
 
 ```bash
 git add -A
-git -c user.name="Bishweshwar" -c user.email="bshome19@gmail.com" \
-  commit -m "chore(release): require rateshield $VERSION across sub-modules"
+git commit -m "chore(release): require rateshield $VERSION across sub-modules"
 git log -n 1 --format="%h %an <%ae> | %cn <%ce>"
 git push -u origin "chore/release-submodules-$VERSION"
 ```
@@ -143,8 +138,7 @@ git pull origin main
 git log -n 3 --oneline
 
 for mod in store/redis middleware/chi middleware/echo middleware/fiber middleware/gin; do
-  git -c user.name="Bishweshwar" -c user.email="bshome19@gmail.com" \
-    tag -a "$mod/$VERSION" -m "$mod $VERSION"
+  git tag -a "$mod/$VERSION" -m "$mod $VERSION"
 done
 
 git push origin \
