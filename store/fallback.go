@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bshome19/rateshield/internal/circuit"
+	"github.com/bshome19/rateshield/internal/refill"
 )
 
 // ErrCircuitOpen is passed to OnFallback when traffic is diverted to the secondary
@@ -256,7 +257,12 @@ func (fs *FallbackStore) AllowTokenBucket(ctx context.Context, key string, rate 
 		fs.handleFallback(key, fallbackErr)
 		if fs.scaleFactor < 1.0 {
 			scaledCap := fs.scaleInt64(capacity)
-			secRes, err := fs.secondary.AllowTokenBucket(ctx, key, fs.scaleFloat(rate), scaledCap, n, ttl)
+			scaledRate := fs.scaleFloat(rate)
+			if isValidPositiveRate(scaledRate) {
+				// Capacity is floored at 1, so the scaled bucket may refill more slowly than the original.
+				ttl = refill.TTL(ttl, scaledRate, scaledCap)
+			}
+			secRes, err := fs.secondary.AllowTokenBucket(ctx, key, scaledRate, scaledCap, n, ttl)
 			if err == nil {
 				secRes.Limit = scaledCap
 			}

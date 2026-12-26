@@ -1,6 +1,7 @@
 package rateshield
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/bshome19/rateshield/store"
@@ -62,6 +63,12 @@ type Options struct {
 
 	// PolicyResolver optionally overrides rate-limit parameters dynamically per key.
 	PolicyResolver PolicyResolver
+
+	// Name optionally namespaces this limiter's keys in Store.
+	Name string
+
+	// Record which With* options were applied so New can reject ones the algorithm ignores.
+	rateSet, capacitySet, limitSet, windowSet bool
 }
 
 // Option is a function that configures Options.
@@ -74,24 +81,37 @@ func WithAlgorithm(alg Algorithm) Option {
 	}
 }
 
-// WithRate sets the token generation rate (tokens per second).
+// WithName namespaces the limiter's keys in its store. Limiters that share a store and may see
+// the same keys (e.g., a login limiter and an API limiter both keyed by IP) need distinct names,
+// or they consume each other's quota. Names may contain letters, digits, '-', '_' and '.'.
+// Changing a name starts its keys from a fresh quota.
+func WithName(name string) Option {
+	return func(o *Options) {
+		o.Name = name
+	}
+}
+
+// WithRate sets the token generation rate (tokens per second). Token bucket only.
 func WithRate(rate float64) Option {
 	return func(o *Options) {
 		o.Rate = rate
+		o.rateSet = true
 	}
 }
 
-// WithCapacity sets the maximum burst size.
+// WithCapacity sets the maximum burst size. Token bucket only.
 func WithCapacity(capacity int64) Option {
 	return func(o *Options) {
 		o.Capacity = capacity
+		o.capacitySet = true
 	}
 }
 
-// WithLimit sets the maximum requests per window.
+// WithLimit sets the maximum requests per window. Window-based algorithms only.
 func WithLimit(limit int64) Option {
 	return func(o *Options) {
 		o.Limit = limit
+		o.limitSet = true
 	}
 }
 
@@ -99,6 +119,7 @@ func WithLimit(limit int64) Option {
 func WithWindow(window time.Duration) Option {
 	return func(o *Options) {
 		o.Window = window
+		o.windowSet = true
 	}
 }
 
@@ -168,21 +189,57 @@ func (o *Options) Apply(opts ...Option) {
 	}
 }
 
+// validate rejects options that the selected algorithm would silently ignore.
+func (o *Options) validate() error {
+	switch o.Algorithm {
+	case TokenBucketAlgorithm:
+		if o.limitSet || o.windowSet {
+			return fmt.Errorf("%w: WithLimit and WithWindow do not apply to the token bucket algorithm; "+
+				"use WithRate and WithCapacity, or select a window algorithm using WithAlgorithm", ErrInvalidConfig)
+		}
+	case FixedWindowAlgorithm, SlidingWindowAlgorithm, SlidingWindowCounterAlgorithm:
+		if o.rateSet || o.capacitySet {
+			return fmt.Errorf("%w: WithRate and WithCapacity apply only to the token bucket algorithm; "+
+				"use WithLimit and WithWindow", ErrInvalidConfig)
+		}
+	default:
+		return fmt.Errorf("%w: unknown algorithm %d", ErrInvalidConfig, o.Algorithm)
+	}
+	return nil
+}
+
 // New creates a new Limiter configured with the provided functional options.
 // If no storage backend is specified via WithStore, a high-performance in-memory store is created automatically.
+// Options that the selected algorithm does not use are rejected with ErrInvalidConfig.
 // Middleware-only options (WithKeyExtractor, WithFailStrategy) are not consumed by New().
 func New(opts ...Option) (Limiter, error) {
 	o := DefaultOptions()
 	o.Apply(opts...)
+
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
 
 	s := o.Store
 	if s == nil {
 		s = store.NewMemory()
 	}
 
+	lim, err := newLimiter(o, s)
+	if err != nil {
+		if o.Store == nil {
+			_ = s.Close() // stop the cleanup goroutine of the store created above
+		}
+		return nil, err
+	}
+	return lim, nil
+}
+
+func newLimiter(o *Options, s store.Store) (Limiter, error) {
 	switch o.Algorithm {
 	case TokenBucketAlgorithm:
 		return NewTokenBucket(TokenBucketConfig{
+			Name:           o.Name,
 			Rate:           o.Rate,
 			Capacity:       o.Capacity,
 			Store:          s,
@@ -192,6 +249,7 @@ func New(opts ...Option) (Limiter, error) {
 		})
 	case FixedWindowAlgorithm:
 		return NewFixedWindow(FixedWindowConfig{
+			Name:           o.Name,
 			Limit:          o.Limit,
 			Window:         o.Window,
 			Store:          s,
@@ -201,6 +259,7 @@ func New(opts ...Option) (Limiter, error) {
 		})
 	case SlidingWindowAlgorithm:
 		return NewSlidingWindow(SlidingWindowConfig{
+			Name:           o.Name,
 			Limit:          o.Limit,
 			Window:         o.Window,
 			Store:          s,
@@ -210,6 +269,7 @@ func New(opts ...Option) (Limiter, error) {
 		})
 	case SlidingWindowCounterAlgorithm:
 		return NewSlidingWindowCounter(SlidingWindowCounterConfig{
+			Name:           o.Name,
 			Limit:          o.Limit,
 			Window:         o.Window,
 			Store:          s,

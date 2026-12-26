@@ -257,6 +257,29 @@ limiter, _ := rateshield.New(
 
 ---
 
+### 5. Several Limiters on One Store
+
+Limiters that share a store and see the same keys (for example, both keyed by IP) need distinct names. Without them, limiters using the same algorithm consume each other's quota:
+
+```go
+api, _ := rateshield.New(
+	rateshield.WithName("api"),
+	rateshield.WithAlgorithm(rateshield.FixedWindowAlgorithm),
+	rateshield.WithLimit(1000),
+	rateshield.WithWindow(time.Hour),
+	rateshield.WithStore(sharedStore),
+)
+login, _ := rateshield.New(
+	rateshield.WithName("login"),
+	rateshield.WithAlgorithm(rateshield.FixedWindowAlgorithm),
+	rateshield.WithLimit(5),
+	rateshield.WithWindow(time.Hour),
+	rateshield.WithStore(sharedStore),
+)
+```
+
+---
+
 ## 🔌 Framework Support
 
 ### Standard `net/http`
@@ -344,15 +367,18 @@ r.Use(rchi.ChiSimple(limiter))
 
 ## ⚙️ Options Reference
 
+`New` returns `ErrInvalidConfig` if you pass an option the selected algorithm does not use.
+
 | Option | Description | Default |
 | :--- | :--- | :--- |
 | `WithAlgorithm(alg)` | Sets rate limiting algorithm | `TokenBucketAlgorithm` |
-| `WithRate(rate)` | Token refill rate per second | `10` |
-| `WithCapacity(cap)` | Maximum burst capacity | `20` |
-| `WithLimit(limit)` | Maximum requests per window | `100` |
-| `WithWindow(win)` | Window duration | `1 * time.Minute` |
+| `WithName(name)` | Namespaces keys so limiters can share a store | none |
+| `WithRate(rate)` | Token refill rate per second (token bucket only) | `10` |
+| `WithCapacity(cap)` | Maximum burst capacity (token bucket only) | `20` |
+| `WithLimit(limit)` | Maximum requests per window (window algorithms only) | `100` |
+| `WithWindow(win)` | Window duration (window algorithms only) | `1 * time.Minute` |
 | `WithStore(store)` | Storage backend | `store.NewMemory()` |
-| `WithTTL(ttl)` | State retention duration | `1 * time.Hour` |
+| `WithTTL(ttl)` | State retention duration (raised automatically to cover a full token bucket refill) | `1 * time.Hour` |
 | `WithFailStrategy(strategy)` | Middleware-layer error behavior stored on `Options` (`FailOpen` / `FailClosed`); not consumed by `New()` | `FailOpen` |
 | `WithKeyExtractor(fn)` | Middleware-layer HTTP key extractor stored on `Options`; not consumed by `New()` | `KeyByIP` |
 | `WithHooks(hooks)` | Lifecycle observability callbacks | `nil` |

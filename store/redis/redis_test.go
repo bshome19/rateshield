@@ -386,3 +386,58 @@ func TestRedisStore_TokenBucket_TinyRate(t *testing.T) {
 		t.Fatalf("clampMillisToDuration(overflow) = %v, want MaxInt64", got)
 	}
 }
+
+// RetryAfter must be the earliest wait after which the same request succeeds:
+// one millisecond sooner is still denied.
+func TestRedisStore_SlidingWindowCounterRetryAfterIsExact(t *testing.T) {
+	const window = 10 * time.Second
+	windowStart := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		prev, curr int64
+		offset     time.Duration
+		cost       int64
+	}{
+		{"current window full", 0, 10, time.Second, 1},
+		{"current window full, costly request", 0, 10, time.Second, 5},
+		{"blocked by previous window only", 10, 0, time.Second, 5},
+		{"blocked by both windows", 10, 3, 4 * time.Second, 5},
+		{"needs the whole limit", 0, 10, 2 * time.Second, 10},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, mr := createTestRedisStore(t)
+			defer func() { _ = s.Close() }()
+			defer mr.Close()
+			ctx := context.Background()
+			allow := func(at time.Time, n int64) store.EvalResult {
+				t.Helper()
+				mr.SetTime(at)
+				res, err := s.AllowSlidingWindowCounter(ctx, "k", 10, window, n, 0)
+				if err != nil {
+					t.Fatalf("AllowSlidingWindowCounter: %v", err)
+				}
+				return res
+			}
+
+			if tt.prev > 0 && !allow(windowStart.Add(-window), tt.prev).Allowed {
+				t.Fatal("seeding previous window denied")
+			}
+			now := windowStart.Add(tt.offset)
+			if tt.curr > 0 && !allow(now, tt.curr).Allowed {
+				t.Fatal("seeding current window denied")
+			}
+
+			denied := allow(now, tt.cost)
+			if denied.Allowed || denied.RetryAfter <= 0 {
+				t.Fatalf("expected denial with RetryAfter, got %+v", denied)
+			}
+			if res := allow(now.Add(denied.RetryAfter-time.Millisecond), tt.cost); res.Allowed {
+				t.Errorf("RetryAfter=%v is too long: allowed 1ms earlier", denied.RetryAfter)
+			}
+			if res := allow(now.Add(denied.RetryAfter), tt.cost); !res.Allowed {
+				t.Errorf("RetryAfter=%v is too short: %+v", denied.RetryAfter, res)
+			}
+		})
+	}
+}

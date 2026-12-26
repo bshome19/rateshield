@@ -235,6 +235,30 @@ func New(cfg Config) (*Redis, error) {
 		local retry_after_ms = 0
 		if allowed == 0 then
 			retry_after_ms = reset_after_ms
+			if requested <= limit then
+				-- Shortest wait until the same request is admitted, assuming no other traffic.
+				-- Keep in sync with slidingCounterRetryMs in store/memory.go.
+				local room = limit - requested
+				local decaying, fixed, wait = prevCount, currCount, -timeInWinMs
+				if currCount > room then
+					-- Not possible in this window: wait for the next one, where currCount decays.
+					decaying, fixed, wait = currCount, 0, reset_after_ms
+				end
+				local at = 0
+				if decaying > 0 then
+					-- The boundary lies at or just after this estimate. Settle rounding by testing
+					-- candidates with the exact expression that admission evaluates.
+					at = math.floor(windowMs * (1 - (room - fixed + 1) / decaying))
+					at = math.min(math.max(at, 0), windowMs)
+					for _ = 1, 2 do
+						if at >= windowMs or math.floor(decaying * (1.0 - (at / windowMs)) + fixed) <= room then
+							break
+						end
+						at = at + 1
+					end
+				end
+				retry_after_ms = math.max(wait + at, 1)
+			end
 		end
 
 		return {allowed, remaining, reset_after_ms, retry_after_ms}
