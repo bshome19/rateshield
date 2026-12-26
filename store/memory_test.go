@@ -581,7 +581,7 @@ func TestMemory_HardeningRegressions(t *testing.T) {
 		}
 		sh := m.getShard("badrate")
 		sh.mu.Lock()
-		tok := sh.data["badrate"].tokens
+		tok := sh.data[entryKey{"badrate", kindTokenBucket}].tokens
 		sh.mu.Unlock()
 		if math.IsNaN(tok) || math.IsInf(tok, 0) {
 			t.Fatalf("bad rate %v poisoned stored tokens: %v", bad, tok)
@@ -606,7 +606,7 @@ func TestMemory_HardeningRegressions(t *testing.T) {
 	}
 	sh := m.getShard("swl_clear")
 	sh.mu.Lock()
-	entry := sh.data["swl_clear"]
+	entry := sh.data[entryKey{"swl_clear", kindSlidingLog}]
 	fullSlice := entry.requests[:cap(entry.requests)]
 	for i := len(entry.requests); i < len(fullSlice); i++ {
 		if !fullSlice[i].IsZero() {
@@ -627,7 +627,7 @@ func TestMemory_HardeningRegressions(t *testing.T) {
 	}
 	newSh := m.getShard("tb_denied_new")
 	newSh.mu.Lock()
-	_, exists := newSh.data["tb_denied_new"]
+	_, exists := newSh.data[entryKey{"tb_denied_new", kindTokenBucket}]
 	newSh.mu.Unlock()
 	if exists {
 		t.Fatalf("expected brand-new denied TokenBucket key not to be retained")
@@ -638,13 +638,13 @@ func TestMemory_HardeningRegressions(t *testing.T) {
 	}
 	extSh := m.getShard("tb_no_extend")
 	extSh.mu.Lock()
-	origExpiry := extSh.data["tb_no_extend"].expiresAt
+	origExpiry := extSh.data[entryKey{"tb_no_extend", kindTokenBucket}].expiresAt
 	extSh.mu.Unlock()
 	if res, err := m.AllowTokenBucket(ctx, "tb_no_extend", 1, 1, 1, 10*time.Minute); err != nil || res.Allowed {
 		t.Fatalf("tb_no_extend denied: res=%+v err=%v", res, err)
 	}
 	extSh.mu.Lock()
-	afterExpiry := extSh.data["tb_no_extend"].expiresAt
+	afterExpiry := extSh.data[entryKey{"tb_no_extend", kindTokenBucket}].expiresAt
 	extSh.mu.Unlock()
 	if afterExpiry.After(origExpiry) {
 		t.Fatalf("denied TokenBucket request extended expiresAt from %v to %v", origExpiry, afterExpiry)

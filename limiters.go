@@ -2,9 +2,11 @@ package rateshield
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"time"
 
+	"github.com/bshome19/rateshield/internal/refill"
 	"github.com/bshome19/rateshield/store"
 )
 
@@ -17,6 +19,20 @@ func defaultWindowTTL(window time.Duration) time.Duration {
 		return math.MaxInt64
 	}
 	return window * 2
+}
+
+// keyPrefix validates a limiter name and returns the prefix it adds to store keys.
+// Names cannot contain ":", so two differently named limiters never produce the same store key.
+func keyPrefix(name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	for _, c := range []byte(name) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' && c != '.' {
+			return "", fmt.Errorf("%w: name %q may only contain letters, digits, '-', '_' and '.'", ErrInvalidConfig, name)
+		}
+	}
+	return name + ":", nil
 }
 
 // Policy defines dynamic per-key or per-tenant rate limit parameters.
@@ -34,6 +50,7 @@ type Policy struct {
 	Window time.Duration
 
 	// TTL optionally overrides state retention duration (0 uses the limiter's default TTL).
+	// Token buckets raise it to at least Capacity / Rate.
 	TTL time.Duration
 }
 
@@ -58,7 +75,8 @@ type TokenBucketConfig struct {
 	// Store is the storage backend.
 	Store store.Store
 
-	// TTL is how long to keep state in storage (default: 1 hour).
+	// TTL is how long to keep state in storage (default: 1 hour). It is raised automatically
+	// when shorter than the time a drained bucket needs to refill (Capacity / Rate).
 	TTL time.Duration
 
 	// Hooks optionally receives lifecycle callbacks (allow, deny, error).
@@ -66,10 +84,15 @@ type TokenBucketConfig struct {
 
 	// PolicyResolver optionally overrides Rate, Capacity, and TTL per key.
 	PolicyResolver PolicyResolver
+
+	// Name optionally namespaces this limiter's keys in Store. Limiters that share a store
+	// and may see the same keys need distinct names, or they consume each other's quota.
+	Name string
 }
 
 // TokenBucket implements the token bucket rate limiting algorithm.
 type TokenBucket struct {
+	keyPrefix      string
 	rate           float64
 	capacity       int64
 	store          store.Store
@@ -94,6 +117,10 @@ func NewTokenBucket(cfg TokenBucketConfig) (*TokenBucket, error) {
 	if !isValidRate(cfg.Rate) || cfg.Capacity <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
+	prefix, err := keyPrefix(cfg.Name)
+	if err != nil {
+		return nil, err
+	}
 
 	ttl := cfg.TTL
 	if ttl == 0 {
@@ -101,6 +128,7 @@ func NewTokenBucket(cfg TokenBucketConfig) (*TokenBucket, error) {
 	}
 
 	return &TokenBucket{
+		keyPrefix:      prefix,
 		rate:           cfg.Rate,
 		capacity:       cfg.Capacity,
 		store:          cfg.Store,
@@ -151,7 +179,9 @@ func (tb *TokenBucket) AllowNFast(ctx context.Context, key string, n int64) (Res
 		}
 	}
 
-	evalRes, err := tb.store.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
+	ttl = refill.TTL(ttl, rate, capacity)
+
+	evalRes, err := tb.store.AllowTokenBucket(ctx, tb.keyPrefix+key, rate, capacity, n, ttl)
 	if err != nil {
 		if tb.hooks != nil {
 			tb.hooks.OnError(key, err)
@@ -185,7 +215,7 @@ func (tb *TokenBucket) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
-	return tb.store.Reset(ctx, key)
+	return tb.store.Reset(ctx, tb.keyPrefix+key)
 }
 
 // Close releases any resources associated with the limiter store.
@@ -216,10 +246,15 @@ type FixedWindowConfig struct {
 
 	// PolicyResolver optionally overrides Limit, Window, and TTL per key.
 	PolicyResolver PolicyResolver
+
+	// Name optionally namespaces this limiter's keys in Store. Limiters that share a store
+	// and may see the same keys need distinct names, or they consume each other's quota.
+	Name string
 }
 
 // FixedWindow implements the fixed window counter rate limiting algorithm.
 type FixedWindow struct {
+	keyPrefix      string
 	limit          int64
 	window         time.Duration
 	store          store.Store
@@ -233,6 +268,10 @@ func NewFixedWindow(cfg FixedWindowConfig) (*FixedWindow, error) {
 	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
+	prefix, err := keyPrefix(cfg.Name)
+	if err != nil {
+		return nil, err
+	}
 
 	ttl := cfg.TTL
 	if ttl == 0 {
@@ -240,6 +279,7 @@ func NewFixedWindow(cfg FixedWindowConfig) (*FixedWindow, error) {
 	}
 
 	return &FixedWindow{
+		keyPrefix:      prefix,
 		limit:          cfg.Limit,
 		window:         cfg.Window,
 		store:          cfg.Store,
@@ -292,7 +332,7 @@ func (fw *FixedWindow) AllowNFast(ctx context.Context, key string, n int64) (Res
 		}
 	}
 
-	evalRes, err := fw.store.AllowFixedWindow(ctx, key, limit, window, n, ttl)
+	evalRes, err := fw.store.AllowFixedWindow(ctx, fw.keyPrefix+key, limit, window, n, ttl)
 	if err != nil {
 		if fw.hooks != nil {
 			fw.hooks.OnError(key, err)
@@ -326,7 +366,7 @@ func (fw *FixedWindow) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
-	return fw.store.Reset(ctx, key)
+	return fw.store.Reset(ctx, fw.keyPrefix+key)
 }
 
 // Close releases any resources associated with the limiter store.
@@ -357,10 +397,15 @@ type SlidingWindowCounterConfig struct {
 
 	// PolicyResolver optionally overrides Limit, Window, and TTL per key.
 	PolicyResolver PolicyResolver
+
+	// Name optionally namespaces this limiter's keys in Store. Limiters that share a store
+	// and may see the same keys need distinct names, or they consume each other's quota.
+	Name string
 }
 
 // SlidingWindowCounter implements the sliding window counter rate limiting algorithm.
 type SlidingWindowCounter struct {
+	keyPrefix      string
 	limit          int64
 	window         time.Duration
 	store          store.Store
@@ -374,6 +419,10 @@ func NewSlidingWindowCounter(cfg SlidingWindowCounterConfig) (*SlidingWindowCoun
 	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
+	prefix, err := keyPrefix(cfg.Name)
+	if err != nil {
+		return nil, err
+	}
 
 	ttl := cfg.TTL
 	if ttl == 0 {
@@ -381,6 +430,7 @@ func NewSlidingWindowCounter(cfg SlidingWindowCounterConfig) (*SlidingWindowCoun
 	}
 
 	return &SlidingWindowCounter{
+		keyPrefix:      prefix,
 		limit:          cfg.Limit,
 		window:         cfg.Window,
 		store:          cfg.Store,
@@ -433,7 +483,7 @@ func (swc *SlidingWindowCounter) AllowNFast(ctx context.Context, key string, n i
 		}
 	}
 
-	evalRes, err := swc.store.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
+	evalRes, err := swc.store.AllowSlidingWindowCounter(ctx, swc.keyPrefix+key, limit, window, n, ttl)
 	if err != nil {
 		if swc.hooks != nil {
 			swc.hooks.OnError(key, err)
@@ -467,7 +517,7 @@ func (swc *SlidingWindowCounter) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
-	return swc.store.Reset(ctx, key)
+	return swc.store.Reset(ctx, swc.keyPrefix+key)
 }
 
 // Close releases any resources associated with the limiter store.
@@ -498,10 +548,15 @@ type SlidingWindowConfig struct {
 
 	// PolicyResolver optionally overrides Limit, Window, and TTL per key.
 	PolicyResolver PolicyResolver
+
+	// Name optionally namespaces this limiter's keys in Store. Limiters that share a store
+	// and may see the same keys need distinct names, or they consume each other's quota.
+	Name string
 }
 
 // SlidingWindow implements the sliding window log rate limiting algorithm.
 type SlidingWindow struct {
+	keyPrefix      string
 	limit          int64
 	window         time.Duration
 	store          store.Store
@@ -515,6 +570,10 @@ func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
 	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
+	prefix, err := keyPrefix(cfg.Name)
+	if err != nil {
+		return nil, err
+	}
 
 	ttl := cfg.TTL
 	if ttl == 0 {
@@ -522,6 +581,7 @@ func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
 	}
 
 	return &SlidingWindow{
+		keyPrefix:      prefix,
 		limit:          cfg.Limit,
 		window:         cfg.Window,
 		store:          cfg.Store,
@@ -574,7 +634,7 @@ func (sw *SlidingWindow) AllowNFast(ctx context.Context, key string, n int64) (R
 		}
 	}
 
-	evalRes, err := sw.store.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
+	evalRes, err := sw.store.AllowSlidingWindowLog(ctx, sw.keyPrefix+key, limit, window, n, ttl)
 	if err != nil {
 		if sw.hooks != nil {
 			sw.hooks.OnError(key, err)
@@ -608,7 +668,7 @@ func (sw *SlidingWindow) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
-	return sw.store.Reset(ctx, key)
+	return sw.store.Reset(ctx, sw.keyPrefix+key)
 }
 
 // Close releases any resources associated with the limiter store.

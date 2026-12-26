@@ -5,6 +5,22 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **Token bucket limit bypass:** state was dropped after `TTL` (default 1 hour) even when the bucket needed longer to refill, so clients could regain a full burst early. A 100/day bucket allowed about 2,000 requests in 20 hours to a client bursting every 61 minutes. Affects v0.1.0 to v0.3.0 when `Capacity / Rate` exceeds `TTL`. The TTL is now raised to cover a full refill, including for scaled `FallbackStore` buckets, so long-refill keys stay in storage longer. Upgrading the root module fixes both the memory and Redis stores.
+
+### Added
+- `WithName` option and `Name` field on all limiter configs, which namespace a limiter's keys so that limiters sharing a store keep separate quotas. Unnamed limiters keep their existing keys. Named limiters allocate once per call to build the store key, and `FallbackConfig.OnFallback` receives the namespaced key.
+
+### Changed
+- **Breaking:** `New` returns `ErrInvalidConfig` for options the selected algorithm ignores: `WithLimit` / `WithWindow` with token bucket (the default algorithm), and `WithRate` / `WithCapacity` with window algorithms. Previously `New(WithLimit(100))` silently built a 10/s token bucket with a burst of 20.
+- `store.Memory` keeps separate state per algorithm for the same key, matching Redis. `MaxEntries` counts each algorithm's entry separately, and `Get` / `Set` / `Increment` no longer see or modify limiter state.
+
+### Fixed
+- Sliding window counter `RetryAfter` (memory and Redis) is now the earliest time the same request can succeed. It previously reported the end of the window, which could be too short or too long.
+- `New` no longer leaks a cleanup goroutine when the configuration is invalid.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added

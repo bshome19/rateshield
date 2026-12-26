@@ -36,6 +36,7 @@ type MemoryConfig struct {
 	CleanupInterval time.Duration
 
 	// MaxEntries optionally caps total retained keys across all 64 shards (<= 0 means unlimited).
+	// A key used by several algorithms counts once per algorithm.
 	// Because capacity is split evenly with a floor of 1 entry per shard, values in 1..63 enforce
 	// an effective cap of 64 entries. When full, up to 32 sampled entries are inspected in O(1):
 	// expired keys are reclaimed first, followed by the earliest-expiring sampled key.
@@ -53,9 +54,27 @@ type Memory struct {
 	cleanupWG       sync.WaitGroup
 }
 
+// entryKind separates the state of each algorithm so that limiters using different
+// algorithms on the same key cannot corrupt each other (Redis uses key suffixes for this).
+type entryKind uint8
+
+const (
+	kindState entryKind = iota // Get, Set and Increment
+	kindTokenBucket
+	kindFixedWindow
+	kindSlidingCounter
+	kindSlidingLog
+	numKinds
+)
+
+type entryKey struct {
+	key  string
+	kind entryKind
+}
+
 type shard struct {
 	mu   sync.Mutex
-	data map[string]*memEntry
+	data map[entryKey]*memEntry
 	_    [48]byte // Cache line padding: Mutex(8) + map-ptr(8) = 16 bytes; 64 - 16 = 48 to fill cache line
 }
 
@@ -97,7 +116,7 @@ func NewMemoryWithConfig(cfg MemoryConfig) *Memory {
 	}
 	for i := 0; i < numShards; i++ {
 		m.shards[i] = &shard{
-			data: make(map[string]*memEntry),
+			data: make(map[entryKey]*memEntry),
 		}
 	}
 
@@ -114,7 +133,7 @@ func (m *Memory) ensureCapacityLocked(s *shard, now time.Time) {
 		return
 	}
 
-	var oldestKey string
+	var oldestKey entryKey
 	var oldestExpiry time.Time
 	hasOldest := false
 	checked := 0
@@ -156,8 +175,9 @@ func (m *Memory) Get(ctx context.Context, key string) (*State, error) {
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ek := entryKey{key, kindState}
 
-	if e, ok := s.data[key]; ok {
+	if e, ok := s.data[ek]; ok {
 		if time.Now().Before(e.expiresAt) {
 			reqsCopy := make([]time.Time, len(e.requests))
 			copy(reqsCopy, e.requests)
@@ -189,16 +209,17 @@ func (m *Memory) Set(ctx context.Context, key string, state *State, ttl time.Dur
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ek := entryKey{key, kindState}
 
 	reqsCopy := make([]time.Time, len(state.Requests))
 	copy(reqsCopy, state.Requests)
 
 	now := time.Now()
-	if _, exists := s.data[key]; !exists {
+	if _, exists := s.data[ek]; !exists {
 		m.ensureCapacityLocked(s, now)
 	}
 
-	s.data[key] = &memEntry{
+	s.data[ek] = &memEntry{
 		tokens:    state.Tokens,
 		lastUpd:   state.LastUpdate,
 		count:     state.Count,
@@ -217,17 +238,18 @@ func (m *Memory) Increment(ctx context.Context, key string, ttl time.Duration) (
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ek := entryKey{key, kindState}
 
 	now := time.Now()
 
-	if e, ok := s.data[key]; ok && now.Before(e.expiresAt) {
+	if e, ok := s.data[ek]; ok && now.Before(e.expiresAt) {
 		e.count++
 		e.lastUpd = now
 		return e.count, nil
 	}
 
 	m.ensureCapacityLocked(s, now)
-	s.data[key] = &memEntry{
+	s.data[ek] = &memEntry{
 		count:     1,
 		lastUpd:   now,
 		expiresAt: now.Add(ttl),
@@ -245,7 +267,9 @@ func (m *Memory) Reset(ctx context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	delete(s.data, key)
+	for kind := entryKind(0); kind < numKinds; kind++ {
+		delete(s.data, entryKey{key, kind})
+	}
 	return nil
 }
 
@@ -266,10 +290,11 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ek := entryKey{key, kindTokenBucket}
 
 	now := time.Now()
 	validRate := isValidPositiveRate(rate)
-	e, ok := s.data[key]
+	e, ok := s.data[ek]
 	isNew := false
 	switch {
 	case !ok || now.After(e.expiresAt):
@@ -280,7 +305,7 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 			tokens:  float64(capacity),
 			lastUpd: now,
 		}
-		s.data[key] = e
+		s.data[ek] = e
 		isNew = true
 	case e.lastUpd.IsZero():
 		e.tokens = float64(capacity)
@@ -302,7 +327,7 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 		e.expiresAt = now.Add(ttl)
 	} else if isNew {
 		// Mirror Redis tbScript: do not retain a brand-new entry for a request denied on arrival.
-		delete(s.data, key)
+		delete(s.data, ek)
 	}
 
 	remaining := int64(e.tokens)
@@ -349,6 +374,7 @@ func (m *Memory) AllowFixedWindow(ctx context.Context, key string, limit int64, 
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ek := entryKey{key, kindFixedWindow}
 
 	now := time.Now()
 	windowMs := window.Milliseconds()
@@ -358,7 +384,7 @@ func (m *Memory) AllowFixedWindow(ctx context.Context, key string, limit int64, 
 	currentWindowNum := now.UnixMilli() / windowMs
 	windowEnd := time.UnixMilli((currentWindowNum + 1) * windowMs)
 
-	e, ok := s.data[key]
+	e, ok := s.data[ek]
 	if !ok || now.After(e.expiresAt) {
 		if !ok {
 			m.ensureCapacityLocked(s, now)
@@ -368,7 +394,7 @@ func (m *Memory) AllowFixedWindow(ctx context.Context, key string, limit int64, 
 			windowNum: currentWindowNum,
 			lastUpd:   now,
 		}
-		s.data[key] = e
+		s.data[ek] = e
 	} else if e.windowNum != currentWindowNum {
 		e.count = 0
 		e.windowNum = currentWindowNum
@@ -409,6 +435,38 @@ func (m *Memory) AllowFixedWindow(ctx context.Context, key string, limit int64, 
 	}, nil
 }
 
+// slidingCounterRetryMs returns the shortest wait after which a denied sliding window counter
+// request of cost n would be admitted, assuming no other traffic. A cost above limit can never be
+// admitted, so it reports the remainder of the window. Keep in sync with swcScript in store/redis.
+func slidingCounterRetryMs(prev, curr, limit, n, windowMs, elapsedMs int64) int64 {
+	if n > limit {
+		return windowMs - elapsedMs
+	}
+
+	// Admission needs floor(weighted + curr) <= limit-n, where weighted decays linearly to zero.
+	room := limit - n
+	decaying, fixed, wait := prev, curr, -elapsedMs
+	if curr > room {
+		// Not possible in this window: wait for the next one, where curr is what decays.
+		decaying, fixed, wait = curr, 0, windowMs-elapsedMs
+	}
+	if decaying <= 0 {
+		return max(wait, 1)
+	}
+
+	// The boundary lies at or just after this estimate. Settle rounding by testing candidates
+	// with the exact expression that admission evaluates.
+	at := int64(math.Floor(float64(windowMs) * (1 - (float64(room-fixed)+1)/float64(decaying))))
+	at = min(max(at, 0), windowMs)
+	for i := 0; i < 2 && at < windowMs; i++ {
+		if int64(float64(decaying)*(1-float64(at)/float64(windowMs))+float64(fixed)) <= room {
+			break
+		}
+		at++
+	}
+	return max(wait+at, 1)
+}
+
 // AllowSlidingWindowCounter performs an atomic sliding window counter evaluation (Cloudflare style).
 func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -417,6 +475,7 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ek := entryKey{key, kindSlidingCounter}
 
 	now := time.Now()
 	windowMs := window.Milliseconds()
@@ -427,7 +486,7 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 	windowStartMs := currentWindowNum * windowMs
 	windowEnd := time.UnixMilli((currentWindowNum + 1) * windowMs)
 
-	e, ok := s.data[key]
+	e, ok := s.data[ek]
 	if !ok || now.After(e.expiresAt) {
 		if !ok {
 			m.ensureCapacityLocked(s, now)
@@ -438,7 +497,7 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 			windowNum: currentWindowNum,
 			lastUpd:   now,
 		}
-		s.data[key] = e
+		s.data[ek] = e
 	} else if e.windowNum != currentWindowNum {
 		if currentWindowNum == e.windowNum+1 {
 			e.prevCount = e.count
@@ -478,10 +537,8 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 
 	var retryAfter time.Duration
 	if !allowed {
-		retryAfter = windowEnd.Sub(now)
-		if retryAfter < 0 {
-			retryAfter = 0
-		}
+		retryMs := slidingCounterRetryMs(e.prevCount, e.count, limit, n, windowMs, timeIntoWindowMs)
+		retryAfter = time.Duration(min(retryMs, math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
 	}
 
 	return EvalResult{
@@ -501,6 +558,7 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ek := entryKey{key, kindSlidingLog}
 
 	now := time.Now()
 	if window <= 0 {
@@ -508,7 +566,7 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 	}
 	windowStart := now.Add(-window)
 
-	e, ok := s.data[key]
+	e, ok := s.data[ek]
 	if !ok || now.After(e.expiresAt) {
 		if !ok {
 			m.ensureCapacityLocked(s, now)
@@ -517,7 +575,7 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit in
 			requests: make([]time.Time, 0, 16),
 			lastUpd:  now,
 		}
-		s.data[key] = e
+		s.data[ek] = e
 	}
 
 	effectiveTTL := ttl
@@ -618,7 +676,7 @@ func (m *Memory) removeExpired() {
 			}
 		}
 		if hadEntries && len(s.data) == 0 {
-			s.data = make(map[string]*memEntry)
+			s.data = make(map[entryKey]*memEntry)
 		}
 		s.mu.Unlock()
 	}
