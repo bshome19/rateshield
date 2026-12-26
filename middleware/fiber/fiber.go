@@ -19,9 +19,10 @@ type Config struct {
 	// KeyExtractor extracts the rate limit key from the request.
 	// Defaults to c.IP(), with IPv6 addresses grouped by /64. If it returns an empty string, that
 	// default is used instead. Use Skip to exempt requests.
-	// In Fiber, c.IP() reads RemoteAddr unless ProxyHeader is set; if you enable ProxyHeader
-	// behind a reverse proxy, also set EnableTrustedProxyCheck and TrustedProxies in fiber.Config
-	// to prevent header spoofing.
+	// c.IP() is the address that opened the connection unless ProxyHeader is set in fiber.Config.
+	// Behind a reverse proxy, set ProxyHeader to a header the proxy always overwrites, such as
+	// X-Real-IP, together with EnableTrustedProxyCheck and TrustedProxies. Avoid X-Forwarded-For:
+	// most proxies append to it, so clients could evade limits by sending their own value.
 	KeyExtractor func(c *gofiber.Ctx) string
 
 	// DeniedHandler responds to requests over the limit. The rate limit and Retry-After headers
