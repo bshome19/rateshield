@@ -12,12 +12,12 @@ import (
 
 // GinConfig holds the configuration for Gin rate limiting middleware.
 type GinConfig struct {
-	// Limiter is the rate limiter instance.
+	// Limiter is the rate limiter instance. Required: a nil Limiter panics when the middleware is created.
 	Limiter rateshield.Limiter
 
 	// KeyExtractor extracts the rate limit key from the request.
 	// Defaults to KeyByIP (direct RemoteAddr) if not provided.
-	// Returning an empty string ("") skips rate limiting for that request.
+	// If it returns an empty string, the client IP is used instead. Use Skip to exempt requests.
 	KeyExtractor rateshield.KeyExtractor
 
 	// ErrorHandler is called when rate limit is exceeded.
@@ -30,10 +30,10 @@ type GinConfig struct {
 	Skip func(c *gingonic.Context) bool
 }
 
-// Gin returns a Gin middleware for rate limiting.
+// Gin returns a Gin middleware for rate limiting. It panics if cfg.Limiter is nil.
 func Gin(cfg GinConfig) gingonic.HandlerFunc {
 	if cfg.Limiter == nil {
-		return func(c *gingonic.Context) { c.Next() }
+		panic("rateshield: rate limiting middleware requires a non-nil Limiter")
 	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = rateshield.KeyByIP
@@ -50,8 +50,7 @@ func Gin(cfg GinConfig) gingonic.HandlerFunc {
 
 		key := cfg.KeyExtractor(c.Request)
 		if key == "" {
-			c.Next()
-			return
+			key = rateshield.KeyByIP(c.Request)
 		}
 
 		result, err := middleware.AllowRequest(c.Request.Context(), cfg.Limiter, key)

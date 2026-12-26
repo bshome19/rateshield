@@ -12,12 +12,12 @@ import (
 
 // EchoConfig holds the configuration for Echo rate limiting middleware.
 type EchoConfig struct {
-	// Limiter is the rate limiter instance.
+	// Limiter is the rate limiter instance. Required: a nil Limiter panics when the middleware is created.
 	Limiter rateshield.Limiter
 
 	// KeyExtractor extracts the rate limit key from the request.
 	// Defaults to rateshield.KeyByIP(c.Request()) (direct RemoteAddr) if not provided.
-	// Returning an empty string ("") skips rate limiting for that request.
+	// If it returns an empty string, the client IP is used instead. Use Skip to exempt requests.
 	KeyExtractor func(c labstackecho.Context) string
 
 	// ErrorHandler is called when rate limit is exceeded.
@@ -33,10 +33,10 @@ type EchoConfig struct {
 	Skipper func(c labstackecho.Context) bool
 }
 
-// Echo returns an Echo middleware for rate limiting.
+// Echo returns an Echo middleware for rate limiting. It panics if cfg.Limiter is nil.
 func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 	if cfg.Limiter == nil {
-		return func(next labstackecho.HandlerFunc) labstackecho.HandlerFunc { return next }
+		panic("rateshield: rate limiting middleware requires a non-nil Limiter")
 	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = func(c labstackecho.Context) string {
@@ -54,7 +54,7 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 
 			key := cfg.KeyExtractor(c)
 			if key == "" {
-				return next(c)
+				key = rateshield.KeyByIP(c.Request())
 			}
 
 			result, err := middleware.AllowRequest(c.Request().Context(), cfg.Limiter, key)

@@ -11,15 +11,27 @@ import (
 // KeyExtractor extracts a rate limit key from an HTTP request.
 type KeyExtractor func(r *http.Request) string
 
+// ipv6ClientBits is the subnet size usually assigned to a single IPv6 customer.
+const ipv6ClientBits = 64
+
 // KeyByIP extracts the direct client TCP IP address (RemoteAddr with port stripped).
+// IPv6 addresses are grouped by /64 (e.g., "2001:db8:1:2::/64"), because one client normally
+// controls a whole /64 and could otherwise evade limits by changing address. Use KeyByRealIP
+// for exact addresses, or KeyByIPv6Prefix for another prefix length.
 // To prevent X-Forwarded-For / X-Real-IP spoofing, forwarding headers are NOT trusted
 // by default. When running behind a reverse proxy, use NewTrustedIPExtractor with
 // explicit TrustedProxies / TrustedProxyPrefixes or KeyByTrustedHops.
 func KeyByIP(r *http.Request) string {
-	return KeyByRealIP(r)
+	ip := KeyByRealIP(r)
+	if strings.IndexByte(ip, ':') < 0 {
+		return ip // not IPv6
+	}
+	return MaskIPv6(ip, ipv6ClientBits)
 }
 
-// KeyByHeader returns a KeyExtractor that uses a specific header value.
+// KeyByHeader returns a KeyExtractor that uses a specific header value. The middleware limits
+// requests without the header by client IP. Validate the header's value before the rate limiter:
+// a client that can send arbitrary values gets a fresh quota for each one.
 func KeyByHeader(header string) KeyExtractor {
 	return func(r *http.Request) string {
 		return r.Header.Get(header)
@@ -49,14 +61,12 @@ func KeyByUserID(header string) KeyExtractor {
 	}
 }
 
-// KeyByUserAndEndpoint returns a KeyExtractor combining user ID and endpoint.
+// KeyByUserAndEndpoint returns a KeyExtractor combining user ID (as "user:<id>") and endpoint,
+// falling back to the client IP when the header is absent.
 func KeyByUserAndEndpoint(userHeader string) KeyExtractor {
+	byUser := KeyByUserID(userHeader)
 	return func(r *http.Request) string {
-		userID := r.Header.Get(userHeader)
-		if userID == "" {
-			userID = KeyByIP(r)
-		}
-		return userID + ":" + r.Method + ":" + r.URL.Path
+		return byUser(r) + ":" + KeyByEndpoint(r)
 	}
 }
 
@@ -71,7 +81,8 @@ func KeyByRealIP(r *http.Request) string {
 	return ip
 }
 
-// TrustedIPConfig configures reverse-proxy-safe client IP extraction.
+// TrustedIPConfig configures reverse-proxy-safe client IP extraction. Set either the trusted
+// proxies (TrustedProxies, TrustedProxyPrefixes) or TrustedHops, not both.
 type TrustedIPConfig struct {
 	// TrustedProxies lists proxy CIDRs or single IP addresses permitted to set X-Forwarded-For / X-Real-IP.
 	// When specified (or when TrustedProxyPrefixes is non-empty), forwarding headers are ignored unless
@@ -82,7 +93,7 @@ type TrustedIPConfig struct {
 	// TrustedProxyPrefixes lists pre-parsed proxy prefixes permitted to set forwarding headers.
 	TrustedProxyPrefixes []netip.Prefix
 
-	// TrustedHops is used when no trusted proxy prefixes are configured: selects the IP TrustedHops
+	// TrustedHops is the alternative to listing trusted proxies: selects the IP TrustedHops
 	// positions from the right of X-Forwarded-For (e.g., 1 behind a single PaaS reverse proxy such as
 	// Render or Cloudflare), preventing attackers from spoofing leftmost X-Forwarded-For values.
 	TrustedHops int
@@ -94,27 +105,34 @@ type TrustedIPConfig struct {
 }
 
 // NewTrustedIPExtractor constructs a spoof-resistant client IP KeyExtractor.
+// It returns ErrInvalidConfig if cfg trusts nothing, is contradictory, or contains invalid values.
 func NewTrustedIPExtractor(cfg TrustedIPConfig) (KeyExtractor, error) {
 	if cfg.IPv6PrefixBits < 0 || cfg.IPv6PrefixBits > 128 {
-		return nil, fmt.Errorf("invalid IPv6PrefixBits %d: must be between 0 and 128", cfg.IPv6PrefixBits)
+		return nil, fmt.Errorf("%w: IPv6PrefixBits %d must be between 0 and 128", ErrInvalidConfig, cfg.IPv6PrefixBits)
 	}
 
 	prefixes, err := parseTrustedPrefixes(cfg.TrustedProxies)
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.TrustedProxyPrefixes) > 0 {
-		if prefixes == nil {
-			prefixes = make([]netip.Prefix, 0, len(cfg.TrustedProxyPrefixes))
+	for i, pfx := range cfg.TrustedProxyPrefixes {
+		if !pfx.IsValid() {
+			return nil, fmt.Errorf("%w: TrustedProxyPrefixes[%d] is not a valid prefix", ErrInvalidConfig, i)
 		}
-		for _, pfx := range cfg.TrustedProxyPrefixes {
-			if pfx.IsValid() {
-				prefixes = append(prefixes, pfx.Masked())
-			}
-		}
+		prefixes = append(prefixes, pfx.Masked())
 	}
 
 	hops := cfg.TrustedHops
+	switch {
+	case hops < 0:
+		return nil, fmt.Errorf("%w: TrustedHops %d must not be negative", ErrInvalidConfig, hops)
+	case hops == 0 && len(prefixes) == 0:
+		return nil, fmt.Errorf("%w: set TrustedProxies, TrustedProxyPrefixes or TrustedHops; "+
+			"without a proxy, use KeyByIP or KeyByIPv6Prefix", ErrInvalidConfig)
+	case hops > 0 && len(prefixes) > 0:
+		return nil, fmt.Errorf("%w: TrustedHops cannot be combined with trusted proxies", ErrInvalidConfig)
+	}
+
 	ipv6Bits := cfg.IPv6PrefixBits
 	return func(r *http.Request) string {
 		rawPeer := KeyByRealIP(r)
@@ -178,10 +196,18 @@ func NewTrustedIPExtractor(cfg TrustedIPConfig) (KeyExtractor, error) {
 }
 
 // MaskIPv6 masks an IPv6 address string to prefixBits (e.g., 64 -> "2001:db8:1:2::/64").
+// IPv6 prefixes, as returned by KeyByIP, are widened to prefixBits if they are narrower.
 // IPv4 addresses, invalid IP strings, and out-of-range prefixBits are returned unchanged.
 func MaskIPv6(raw string, prefixBits int) string {
 	if prefixBits <= 0 || prefixBits > 128 {
 		return raw
+	}
+	if strings.IndexByte(raw, '/') >= 0 {
+		pfx, err := netip.ParsePrefix(raw)
+		if err != nil || !pfx.Addr().Is6() || pfx.Bits() <= prefixBits {
+			return raw
+		}
+		return formatAddr(pfx.Addr(), prefixBits)
 	}
 	addr := parseAddrString(raw)
 	if !addr.IsValid() {
@@ -191,10 +217,10 @@ func MaskIPv6(raw string, prefixBits int) string {
 }
 
 // KeyByIPv6Prefix wraps a KeyExtractor so any extracted IPv6 address is masked to prefixBits
-// (e.g., 64). If base is nil, KeyByIP is used.
+// (e.g., 48). If base is nil, the exact direct client address (KeyByRealIP) is masked.
 func KeyByIPv6Prefix(prefixBits int, base KeyExtractor) KeyExtractor {
 	if base == nil {
-		base = KeyByIP
+		base = KeyByRealIP
 	}
 	if prefixBits <= 0 || prefixBits > 128 {
 		return base
@@ -237,14 +263,14 @@ func parseTrustedPrefixes(entries []string) ([]netip.Prefix, error) {
 		if strings.Contains(s, "/") {
 			pfx, err := netip.ParsePrefix(s)
 			if err != nil {
-				return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", raw, err)
+				return nil, fmt.Errorf("%w: trusted proxy CIDR %q: %w", ErrInvalidConfig, raw, err)
 			}
 			prefixes = append(prefixes, pfx.Masked())
 			continue
 		}
 		addr, err := netip.ParseAddr(s)
 		if err != nil {
-			return nil, fmt.Errorf("invalid trusted proxy IP %q: %w", raw, err)
+			return nil, fmt.Errorf("%w: trusted proxy IP %q: %w", ErrInvalidConfig, raw, err)
 		}
 		addr = addr.Unmap()
 		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))

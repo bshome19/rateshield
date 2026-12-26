@@ -1,0 +1,15 @@
+// Development and CI build every module against this working tree, so a core change and the
+// sub-module code that uses it can land in one PR. Consumers never see this file, and the
+// release targets in the Makefile set GOWORK=off to test against published versions.
+go 1.26.0
+
+use (
+	.
+	./e2e
+	./examples
+	./middleware/chi
+	./middleware/echo
+	./middleware/fiber
+	./middleware/gin
+	./store/redis
+)

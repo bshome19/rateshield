@@ -196,9 +196,11 @@ release-root: release-check
 	fi; \
 	echo "==> Next: make release-bump VERSION=$$ver"
 
-# Step 2: Create PR branch bumping all sub-modules to VERSION, verify tests, commit & push
+# Step 2: Create PR branch bumping all sub-modules to VERSION, test them against the published
+# root (GOWORK=off), commit & push
 release-bump: release-check
 	@ver="$(VERSION)"; \
+	export GOWORK=off; \
 	branch="chore/release-submodules-$$ver"; \
 	git checkout main; \
 	git pull --ff-only origin main; \
@@ -235,6 +237,7 @@ release-bump: release-check
 # Step 3: After bump PR merges, tag published sub-modules (override RELEASE_SUBMODULES for a subset)
 release-submodules: release-check
 	@ver="$(VERSION)"; \
+	export GOWORK=off; \
 	if [[ -z "$(strip $(RELEASE_SUBMODULES))" ]]; then \
 		echo "ERROR: RELEASE_SUBMODULES is empty." >&2; \
 		exit 1; \
@@ -267,6 +270,8 @@ release-submodules: release-check
 			echo "ERROR: Tag $$tag already exists on origin." >&2; \
 			exit 1; \
 		fi; \
+		echo "==> verify & test $$mod against published $(MOD_ROOT)@$$ver"; \
+		(cd "$$mod" && go mod verify && go test -race -shuffle=on -count=1 ./...) || exit 1; \
 	done; \
 	tags=(); \
 	for mod in $(RELEASE_SUBMODULES); do \

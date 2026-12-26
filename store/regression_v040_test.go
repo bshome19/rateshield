@@ -84,7 +84,7 @@ func (s *ttlRecordingStore) AllowTokenBucket(ctx context.Context, key string, ra
 // slowly than the original one and needs its TTL recalculated.
 func TestFallbackStore_ScaledTokenBucketTTLCoversRefill(t *testing.T) {
 	sec := &ttlRecordingStore{Memory: NewMemory()}
-	fs := NewFallback(FallbackConfig{
+	fs := mustFallback(t, FallbackConfig{
 		Primary:             &errStore{},
 		Secondary:           sec,
 		FallbackScaleFactor: 0.01,
