@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/store"
 	goredis "github.com/redis/go-redis/v9"
 )
@@ -321,6 +322,41 @@ func TestIntegration_ClusterKeyPlacement(t *testing.T) {
 		}
 		if got := mastersWithKeys.Load(); got < 2 {
 			t.Errorf("keys are on %d master(s), want at least 2", got)
+		}
+	})
+}
+
+// Differently named limits for one key live in different cluster slots, so each needs its own call.
+func TestIntegration_MultiEnforcesEveryLimit(t *testing.T) {
+	forEachRealRedis(t, func(t *testing.T, s *Redis) {
+		newLimiter := func(name string, limit int64) rateshield.Limiter {
+			lim, err := rateshield.New(rateshield.WithName(name), rateshield.WithStore(s),
+				rateshield.WithAlgorithm(rateshield.SlidingWindowLogAlgorithm),
+				rateshield.WithLimit(limit), rateshield.WithWindow(time.Hour))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			return lim
+		}
+		short, long := newLimiter("short", 3), newLimiter("long", 10)
+		m, err := rateshield.NewMulti(short, long)
+		if err != nil {
+			t.Fatalf("NewMulti: %v", err)
+		}
+		for i := range 6 {
+			res, err := m.Allow(t.Context(), "user")
+			if err != nil || res.Allowed != (i < 3) || res.Limit != 3 {
+				t.Fatalf("request %d: res=%+v err=%v, want allowed=%v with limit 3", i+1, res, err, i < 3)
+			}
+		}
+		if res, err := long.Allow(t.Context(), "user"); err != nil || res.Remaining != 6 {
+			t.Fatalf("long limit: res=%+v err=%v, want 6 remaining, unaffected by the denials", res, err)
+		}
+		if err := m.Reset(t.Context(), "user"); err != nil {
+			t.Fatalf("Reset: %v", err)
+		}
+		if res, err := m.Allow(t.Context(), "user"); err != nil || !res.Allowed || res.Remaining != 2 {
+			t.Fatalf("after Reset: res=%+v err=%v, want allowed with 2 remaining", res, err)
 		}
 	})
 }

@@ -17,6 +17,7 @@ A high-performance, distributed, zero-allocation rate limiting library for Go.
 - 🔴 **Cluster-Safe Atomic Redis** — Single-RTT Lua scripts using `{hash_tag}` keys (zero `CROSSSLOT` errors) and authoritative Redis `TIME` (zero clock skew).
 - 🛡️ **Multi-Tier Resilient Failover** — Circuit-breaker-backed fallback from Primary (e.g. Redis) to Secondary (e.g. In-Memory) with `FallbackScaleFactor` to prevent limit amplification and client-cancellation safety (`context.Canceled` never trips the breaker).
 - 🎯 **Multiple Rate Limiting Algorithms** — Token Bucket, Sliding Window Counter, Fixed Window Counter, and Sliding Window Log, with weighted cost (`AllowN`) and dynamic per-key/per-tenant quotas (`PolicyResolver`).
+- 🧮 **Several Limits per Request** — Combine limits such as 10 per second and 1,000 per day with `NewMulti`.
 - 🔌 **First-Class HTTP Middleware** — Adapters for `net/http`, **Gin**, **Fiber**, **Echo**, and **Chi**.
 - 📊 **Observability Hooks & IETF Headers** — Optional `Hooks` callbacks (`OnAllow`, `OnDeny`, `OnError`) that receive the request context, `FallbackConfig` callbacks for failover, plus legacy `X-RateLimit-*` and modern IETF `RateLimit-*` headers.
 
@@ -279,6 +280,38 @@ login, _ := rateshield.New(
 	rateshield.WithStore(sharedStore),
 )
 ```
+
+### 6. Several Limits on One Request
+
+`NewMulti` combines limiters into one that allows a request only if all of them do. The result works with every middleware:
+
+```go
+perSecond, err := rateshield.New(
+	rateshield.WithName("second"),
+	rateshield.WithRate(10),
+	rateshield.WithCapacity(10),
+	rateshield.WithStore(sharedStore),
+)
+if err != nil {
+	log.Fatal(err)
+}
+perDay, err := rateshield.New(
+	rateshield.WithName("day"),
+	rateshield.WithAlgorithm(rateshield.FixedWindowAlgorithm),
+	rateshield.WithLimit(1000),
+	rateshield.WithWindow(24*time.Hour),
+	rateshield.WithStore(sharedStore),
+)
+if err != nil {
+	log.Fatal(err)
+}
+limiter, err := rateshield.NewMulti(perSecond, perDay)
+```
+
+- **Put the shortest window first.** Limits are checked in order until one denies the request, and the ones before it have already counted it. With the daily limit first, requests over the per-second limit would use up the daily quota.
+- **Headers show one limit:** the one that denied the request, or otherwise the one with the fewest requests remaining.
+- **Redis:** each limit is a separate round trip.
+- **Store failures:** checking stops at the first limit whose store fails, and the middleware's `FailStrategy` decides what happens.
 
 ---
 
