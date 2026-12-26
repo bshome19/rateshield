@@ -20,6 +20,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      # go.work needs the sub-modules' newer Go version; the core is released on its own.
+      GOWORK: 'off'
 
     steps:
       - name: Validate Root SemVer Tag

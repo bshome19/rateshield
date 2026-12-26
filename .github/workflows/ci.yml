@@ -72,6 +72,9 @@ jobs:
     name: Test Core Module (Go 1.24.x)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # The committed go.work needs Go 1.26, so use one with only the Go 1.24 modules.
+      GOWORK: ${{ github.workspace }}/go124.work
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -84,6 +87,7 @@ jobs:
 
       - name: Verify & Test Root + Chi Modules
         run: |
+          go work init . ./middleware/chi
           go mod verify && go vet ./... && go test -v -race -shuffle=on -count=1 ./...
           (cd middleware/chi && go mod verify && go vet ./... && go test -v -race -shuffle=on -count=1 ./...)
 

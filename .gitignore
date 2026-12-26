@@ -16,10 +16,6 @@ coverage.*
 *.pprof
 *.prof
 
-# Go workspace
-go.work
-go.work.sum
-
 # IDE
 .idea/
 .vscode/
