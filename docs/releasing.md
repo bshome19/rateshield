@@ -8,7 +8,18 @@
 4. `make release-submodules VERSION=vX.Y.Z` — pulls `main`, tags & pushes all five published sub-modules, and warms `proxy.golang.org`.
 5. `make release-verify VERSION=vX.Y.Z` — smoke-tests the published modules from `proxy.golang.org` / `sum.golang.org` in a clean temporary `GOMODCACHE` (asserting zero external dependencies for the core module and exact versions for all selected sub-modules).
 
-Internal modules (`e2e` and `examples`) stay **untagged** with local `replace` directives so PR CI always tests the working tree.
+Internal modules (`e2e` and `examples`) stay **untagged**.
+
+### How modules resolve each other
+
+| When | `GOWORK` | Sub-modules build against |
+|---|---|---|
+| Development and PR CI | on (the committed `go.work`) | The core in this working tree |
+| `release-bump`, `release-submodules`, `release-verify`, and consumers | `off` | The published core version in their `go.mod` |
+
+A PR may therefore change the core API and update the sub-modules that use it together. Until that core version is published, those sub-modules do not build with `GOWORK=off`; this is expected, and `release-bump` resolves it. Do not edit the core version in a sub-module's `go.mod` by hand.
+
+If a release changes the core API that sub-modules use, always release all of them, not a subset, and tell users to upgrade the core and sub-modules together.
 
 ---
 
@@ -44,7 +55,7 @@ This pulls `main` (`--ff-only`), checks `CHANGELOG.md` for `## [0.3.0]`, checks 
 ```bash
 make release-bump VERSION=v0.3.0
 ```
-This creates `chore/release-submodules-v0.3.0` from `main`, runs `go mod edit -require=github.com/bshome19/rateshield@v0.3.0` across all sub-modules, runs `go mod tidy`, `go mod verify`, and `go test -race -shuffle=on -count=1 ./...` (plus `go build ./...` on `examples`), verifies no `replace` directives exist in published sub-modules, commits, prints the author/committer identity, and pushes the branch.
+This creates `chore/release-submodules-v0.3.0` from `main`, runs `go mod edit -require=github.com/bshome19/rateshield@v0.3.0` across all sub-modules, runs `go mod tidy`, `go mod verify`, and `go test -race -shuffle=on -count=1 ./...` against the published core (plus `go build ./...` on `examples`), verifies no `replace` directives exist in published sub-modules, commits, prints the author/committer identity, and pushes the branch.
 
 Open the PR printed by `git push`, wait for CI to turn green, and merge into `main`.
 
@@ -52,7 +63,7 @@ Open the PR printed by `git push`, wait for CI to turn green, and merge into `ma
 ```bash
 make release-submodules VERSION=v0.3.0
 ```
-This pulls `main`, confirms each published sub-module requires `v0.3.0` with no `replace` directives, creates and pushes `store/redis/v0.3.0` and `middleware/{chi,echo,fiber,gin}/v0.3.0`, and warms `proxy.golang.org`.
+This pulls `main`, confirms each published sub-module requires `v0.3.0` with no `replace` directives, tests each one against the published core, creates and pushes `store/redis/v0.3.0` and `middleware/{chi,echo,fiber,gin}/v0.3.0`, and warms `proxy.golang.org`.
 
 *(To tag a subset, override `RELEASE_SUBMODULES="store/redis"`.)*
 

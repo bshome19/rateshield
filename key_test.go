@@ -52,7 +52,7 @@ func TestKeyByIP(t *testing.T) {
 		{
 			name:        "ipv6 address",
 			remoteAddr:  "[::1]:12345",
-			expectedKey: "::1",
+			expectedKey: "::/64",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -191,7 +191,7 @@ func TestKeyByUserAndEndpoint(t *testing.T) {
 
 	extractor := KeyByUserAndEndpoint("X-User-ID")
 	key := extractor(req)
-	expected := "john123:GET:/api/profile"
+	expected := "user:john123:GET:/api/profile"
 	if key != expected {
 		t.Errorf("KeyByUserAndEndpoint() = %q, want %q", key, expected)
 	}

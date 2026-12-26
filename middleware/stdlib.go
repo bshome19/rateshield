@@ -8,9 +8,10 @@ import (
 )
 
 // Stdlib returns a middleware for the standard net/http library (also directly compatible with Chi).
+// It panics if cfg.Limiter is nil.
 func Stdlib(cfg Config) func(http.Handler) http.Handler {
 	if cfg.Limiter == nil {
-		return func(next http.Handler) http.Handler { return next }
+		panic("rateshield: rate limiting middleware requires a non-nil Limiter")
 	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = rateshield.KeyByIP
@@ -28,8 +29,7 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 
 			key := cfg.KeyExtractor(r)
 			if key == "" {
-				next.ServeHTTP(w, r)
-				return
+				key = rateshield.KeyByIP(r)
 			}
 
 			result, err := AllowRequest(r.Context(), cfg.Limiter, key)

@@ -26,12 +26,12 @@ func AllowRequest(ctx context.Context, limiter rateshield.Limiter, key string) (
 
 // Config holds the configuration for rate limiting middleware.
 type Config struct {
-	// Limiter is the rate limiter instance.
+	// Limiter is the rate limiter instance. Required: a nil Limiter panics when the middleware is created.
 	Limiter rateshield.Limiter
 
 	// KeyExtractor extracts the rate limit key from the request.
 	// Defaults to KeyByIP (direct RemoteAddr) if not provided.
-	// Returning an empty string ("") skips rate limiting for that request.
+	// If it returns an empty string, the client IP is used instead. Use Skip to exempt requests.
 	// Prefer bounded route templates over raw URL paths with IDs to avoid key-cardinality blowups.
 	KeyExtractor rateshield.KeyExtractor
 
@@ -115,5 +115,5 @@ func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshi
 	body := append(bodyBuf[:0], `{"error":"rate limit exceeded","retry_after":`...)
 	body = strconv.AppendInt(body, retryAfterSec, 10)
 	body = append(body, '}')
-	_, _ = w.Write(body)
+	_, _ = w.Write(body) //nolint:gosec // G705 false positive: body is constant text and an integer
 }

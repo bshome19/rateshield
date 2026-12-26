@@ -11,7 +11,8 @@ type Hooks interface {
 	// OnDeny is called when a request is rejected by the rate limit.
 	OnDeny(key string, res Result)
 
-	// OnError is called when the underlying store returns an error.
+	// OnError is called when the underlying store returns an error, or with ErrInvalidConfig when a
+	// PolicyResolver returns an unusable policy and the limiter's own limits are used instead.
 	OnError(key string, err error)
 
 	// OnFallback is called when a fallback store diverts traffic to its secondary backend.

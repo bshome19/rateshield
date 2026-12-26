@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"runtime"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func TestFallbackStore_PrimaryErrorFallback(t *testing.T) {
 	secondary := NewMemory()
 	defer func() { _ = secondary.Close() }()
 
-	fb := NewFallback(FallbackConfig{
+	fb := mustFallback(t, FallbackConfig{
 		Primary:   primary,
 		Secondary: secondary,
 		OnPrimaryError: func(err error) {
@@ -92,7 +93,7 @@ func TestFallbackStore_CircuitBreakerTrips(t *testing.T) {
 	secondary := NewMemory()
 	defer func() { _ = secondary.Close() }()
 
-	fb := NewFallback(FallbackConfig{
+	fb := mustFallback(t, FallbackConfig{
 		Primary:          primary,
 		Secondary:        secondary,
 		FailureThreshold: 2,
@@ -156,7 +157,7 @@ func TestFallbackStore_FallbackScaleFactor(t *testing.T) {
 	defer func() { _ = secondary.Close() }()
 
 	var fallbackKeys []string
-	fb := NewFallback(FallbackConfig{
+	fb := mustFallback(t, FallbackConfig{
 		Primary:             &errStore{},
 		Secondary:           secondary,
 		FallbackScaleFactor: 0.25, // e.g., 4-pod cluster: 20 * 0.25 = 5 local limit
@@ -188,7 +189,7 @@ func TestFallbackStore_FallbackScaleFactor(t *testing.T) {
 	}
 
 	// Small limit with fractional factor must floor to at least 1 (never 0).
-	fbMin := NewFallback(FallbackConfig{
+	fbMin := mustFallback(t, FallbackConfig{
 		Primary:             &errStore{},
 		Secondary:           NewMemory(),
 		FallbackScaleFactor: 0.5,
@@ -198,20 +199,6 @@ func TestFallbackStore_FallbackScaleFactor(t *testing.T) {
 	if err != nil || !minRes.Allowed || minRes.Limit != 1 {
 		t.Fatalf("expected minimum scaled limit=1 allowed, got res=%+v err=%v", minRes, err)
 	}
-
-	// NaN / Inf scale factors default safely to 1.0 (no scaling).
-	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.5, 2.0} {
-		fbBad := NewFallback(FallbackConfig{
-			Primary:             &errStore{},
-			Secondary:           NewMemory(),
-			FallbackScaleFactor: bad,
-		})
-		res, err := fbBad.AllowFixedWindow(ctx, "bad-scale", 4, time.Minute, 1, time.Minute)
-		_ = fbBad.Close()
-		if err != nil || !res.Allowed || res.Limit != 0 {
-			t.Fatalf("scale %v expected unscaled fallback (Limit=0), got res=%+v err=%v", bad, res, err)
-		}
-	}
 }
 
 func TestFallbackStore_ContextCanceledDoesNotTripBreaker(t *testing.T) {
@@ -219,7 +206,7 @@ func TestFallbackStore_ContextCanceledDoesNotTripBreaker(t *testing.T) {
 	secondary := NewMemory()
 	defer func() { _ = secondary.Close() }()
 
-	fb := NewFallback(FallbackConfig{
+	fb := mustFallback(t, FallbackConfig{
 		Primary:          primary,
 		Secondary:        secondary,
 		FailureThreshold: 1,
@@ -260,7 +247,7 @@ func TestFallbackStore_ContextCanceledDoesNotTripBreaker(t *testing.T) {
 
 	// context.DeadlineExceeded during primary call MUST still trip the breaker,
 	// whereas an already-expired caller context returns early before hitting the breaker.
-	fbTimeout := NewFallback(FallbackConfig{
+	fbTimeout := mustFallback(t, FallbackConfig{
 		Primary:          &cancelOnCallStore{err: context.DeadlineExceeded},
 		Secondary:        NewMemory(),
 		FailureThreshold: 1,
@@ -306,7 +293,7 @@ func (p *panicOnceStore) Close() error { return nil }
 
 func TestFallbackStore_HalfOpenPanicReleasesProbe(t *testing.T) {
 	primary := &panicOnceStore{}
-	fb := NewFallback(FallbackConfig{
+	fb := mustFallback(t, FallbackConfig{
 		Primary:          primary,
 		Secondary:        NewMemory(),
 		FailureThreshold: 1,
@@ -336,41 +323,39 @@ func TestFallbackStore_HalfOpenPanicReleasesProbe(t *testing.T) {
 	}
 }
 
-func TestFallbackStore_NilPrimaryDoesNotScaleSecondary(t *testing.T) {
-	secondary := NewMemory()
-	defer func() { _ = secondary.Close() }()
-
-	fb := NewFallback(FallbackConfig{
-		Primary:             nil,
-		Secondary:           secondary,
-		FallbackScaleFactor: 0.25,
-	})
-	defer func() { _ = fb.Close() }()
-
-	ctx := context.Background()
-	allowed := 0
-	for i := 0; i < 6; i++ {
-		res, err := fb.AllowFixedWindow(ctx, "no-primary", 4, time.Minute, 1, time.Minute)
+func TestNewFallback_RejectsInvalidConfig(t *testing.T) {
+	before := runtime.NumGoroutine()
+	if fb, err := NewFallback(FallbackConfig{}); err == nil || fb != nil {
+		t.Errorf("nil Primary: got (%v, %v), want an error", fb, err)
+	}
+	for _, scale := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.5, 1.01, 4} {
+		if fb, err := NewFallback(FallbackConfig{Primary: &errStore{}, FallbackScaleFactor: scale}); err == nil || fb != nil {
+			t.Errorf("scale %v: got (%v, %v), want an error", scale, fb, err)
+		}
+	}
+	if after := runtime.NumGoroutine(); after > before {
+		t.Errorf("goroutines grew from %d to %d: a rejected config started a Memory store", before, after)
+	}
+	for _, scale := range []float64{0, 0.25, 1} {
+		fb, err := NewFallback(FallbackConfig{Primary: &errStore{}, FallbackScaleFactor: scale})
 		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatalf("scale %v rejected: %v", scale, err)
 		}
-		if res.Limit != 0 {
-			t.Fatalf("expected unscaled EvalResult.Limit=0 when Primary is nil, got %d", res.Limit)
-		}
-		if res.Allowed {
-			allowed++
-		}
-	}
-	if allowed != 4 {
-		t.Fatalf("expected full secondary limit 4 when Primary is nil, got %d allowed", allowed)
-	}
-	if fb.BreakerState() != CircuitClosed || fb.BreakerState().String() != "CLOSED" {
-		t.Fatalf("expected CircuitClosed, got %v", fb.BreakerState())
+		_ = fb.Close()
 	}
 }
 
+func mustFallback(t *testing.T, cfg FallbackConfig) *FallbackStore {
+	t.Helper()
+	fb, err := NewFallback(cfg)
+	if err != nil {
+		t.Fatalf("NewFallback: %v", err)
+	}
+	return fb
+}
+
 func TestFallbackStore_BreakerState(t *testing.T) {
-	fb := NewFallback(FallbackConfig{
+	fb := mustFallback(t, FallbackConfig{
 		Primary:          &errStore{},
 		Secondary:        NewMemory(),
 		FailureThreshold: 1,

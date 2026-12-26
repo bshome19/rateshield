@@ -100,3 +100,46 @@ func TestChiKeyExtractorsAndOptions(t *testing.T) {
 		t.Errorf("expected Chi route param 123 (ignoring query 999), got %q", extracted)
 	}
 }
+
+func TestChiKeyByURLParam_Placement(t *testing.T) {
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	tests := []struct {
+		name  string
+		route func(r chiv5.Router, mw func(http.Handler) http.Handler)
+		// otherUser is the status for a second user from the same IP after the first spent the quota.
+		otherUser int
+	}{
+		{"With", func(r chiv5.Router, mw func(http.Handler) http.Handler) {
+			r.With(mw).Get("/users/{id}", ok)
+		}, http.StatusOK},
+		{"Group", func(r chiv5.Router, mw func(http.Handler) http.Handler) {
+			r.Group(func(r chiv5.Router) { r.Use(mw); r.Get("/users/{id}", ok) })
+		}, http.StatusOK},
+		{"Use falls back to the client IP", func(r chiv5.Router, mw func(http.Handler) http.Handler) {
+			r.Use(mw)
+			r.Get("/users/{id}", ok)
+		}, http.StatusTooManyRequests},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			memStore := store.NewMemory()
+			defer func() { _ = memStore.Close() }()
+			limiter, err := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{Limit: 1, Window: 24 * time.Hour, Store: memStore})
+			if err != nil {
+				t.Fatalf("NewFixedWindow: %v", err)
+			}
+			r := chiv5.NewRouter()
+			tt.route(r, rchi.Chi(rchi.ChiConfig{Limiter: limiter, KeyExtractor: rchi.ChiKeyByURLParam("id")}))
+			for _, step := range []struct {
+				path string
+				want int
+			}{{"/users/1", http.StatusOK}, {"/users/1", http.StatusTooManyRequests}, {"/users/2", tt.otherUser}} {
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, step.path, nil))
+				if rec.Code != step.want {
+					t.Errorf("%s: status %d, want %d", step.path, rec.Code, step.want)
+				}
+			}
+		})
+	}
+}
