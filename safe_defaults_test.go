@@ -14,7 +14,7 @@ import (
 )
 
 var allAlgorithms = []Algorithm{
-	TokenBucketAlgorithm, FixedWindowAlgorithm, SlidingWindowAlgorithm, SlidingWindowCounterAlgorithm,
+	TokenBucketAlgorithm, FixedWindowAlgorithm, SlidingWindowLogAlgorithm, SlidingWindowCounterAlgorithm,
 }
 
 // quota returns options granting limit requests that do not refill during a test.
@@ -143,7 +143,7 @@ func TestKeyByIPv6Prefix_WidensKeyByIP(t *testing.T) {
 		{48, nil, "2001:db8:1::/48"},
 		{48, KeyByIP, "2001:db8:1::/48"},
 		{128, nil, "2001:db8:1:2::1/128"},
-		{128, KeyByRealIP, "2001:db8:1:2::1/128"},
+		{128, KeyByExactIP, "2001:db8:1:2::1/128"},
 		{128, KeyByIP, "2001:db8:1:2::/64"}, // cannot recover a narrower address
 	}
 	for _, tt := range tests {

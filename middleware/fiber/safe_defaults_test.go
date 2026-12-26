@@ -19,7 +19,7 @@ func TestFiber_NilLimiterPanics(t *testing.T) {
 			t.Error("a nil Limiter was accepted")
 		}
 	}()
-	rfiber.FiberSimple(nil)
+	rfiber.NewSimple(nil)
 }
 
 func newLimiter(t *testing.T, limit int64) rateshield.Limiter {
@@ -53,7 +53,7 @@ func fiberStatus(t *testing.T, app *gofiber.App, headers map[string]string) int 
 // Leaving out the header a limit is keyed by must not lift the limit.
 func TestFiber_EmptyKeyFallsBackToClientIP(t *testing.T) {
 	app := gofiber.New()
-	app.Use(rfiber.Fiber(rfiber.FiberConfig{Limiter: newLimiter(t, 1), KeyExtractor: rfiber.FiberKeyByHeader("X-API-Key")}))
+	app.Use(rfiber.New(rfiber.Config{Limiter: newLimiter(t, 1), KeyExtractor: rfiber.KeyByHeader("X-API-Key")}))
 	app.Get("/", func(c *gofiber.Ctx) error { return c.SendStatus(http.StatusOK) })
 	for i, want := range []int{200, 429} {
 		if got := fiberStatus(t, app, nil); got != want {
@@ -64,7 +64,7 @@ func TestFiber_EmptyKeyFallsBackToClientIP(t *testing.T) {
 
 func TestFiber_GroupsIPv6BySubnet(t *testing.T) {
 	app := gofiber.New(gofiber.Config{ProxyHeader: "X-Client-IP"})
-	app.Use(rfiber.FiberSimple(newLimiter(t, 1)))
+	app.Use(rfiber.NewSimple(newLimiter(t, 1)))
 	app.Get("/", func(c *gofiber.Ctx) error { return c.SendStatus(http.StatusOK) })
 	for _, tt := range []struct {
 		ip   string
@@ -80,7 +80,7 @@ func TestFiber_GroupsIPv6BySubnet(t *testing.T) {
 // must be copied before a store keeps them.
 func TestFiber_KeysSurviveRequestReuse(t *testing.T) {
 	app := gofiber.New(gofiber.Config{DisableStartupMessage: true})
-	app.Use(rfiber.Fiber(rfiber.FiberConfig{Limiter: newLimiter(t, 1), KeyExtractor: rfiber.FiberKeyByHeader("X-API-Key")}))
+	app.Use(rfiber.New(rfiber.Config{Limiter: newLimiter(t, 1), KeyExtractor: rfiber.KeyByHeader("X-API-Key")}))
 	app.Get("/", func(c *gofiber.Ctx) error { return c.SendStatus(http.StatusOK) })
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {

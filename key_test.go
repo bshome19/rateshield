@@ -338,7 +338,7 @@ func FuzzKeyExtractor(f *testing.F) {
 			req.Header.Set("X-Real-IP", xri)
 		}
 		_ = KeyByIP(req)
-		_ = KeyByRealIP(req)
+		_ = KeyByExactIP(req)
 		_ = cidrExt(req)
 		_ = hopsExt(req)
 		_ = MaskIPv6(remoteAddr, prefixBits)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/bshome19/rateshield"
-	"github.com/bshome19/rateshield/algorithms"
 	rchi "github.com/bshome19/rateshield/middleware/chi"
 	"github.com/bshome19/rateshield/store"
 	"github.com/go-chi/chi/v5"
@@ -27,7 +26,7 @@ func run() error {
 	memStore := store.NewMemory()
 
 	// Create limiter: 30 requests per minute
-	limiter, err := algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
+	limiter, err := rateshield.NewSlidingWindowLog(rateshield.SlidingWindowLogConfig{
 		Limit:  30,
 		Window: time.Minute,
 		Store:  memStore,
@@ -42,7 +41,7 @@ func run() error {
 	r := chi.NewRouter()
 
 	// Apply global rate limiting
-	r.Use(rchi.Chi(rchi.ChiConfig{
+	r.Use(rchi.New(rchi.Config{
 		Limiter:      limiter,
 		KeyExtractor: rateshield.KeyByIP,
 		Skip: func(req *http.Request) bool {
@@ -66,7 +65,7 @@ func run() error {
 	})
 
 	// API routes with stricter per-endpoint limiting
-	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
 		Rate:     3,
 		Capacity: 6,
 		Store:    memStore,
@@ -75,7 +74,7 @@ func run() error {
 		return fmt.Errorf("failed to create API limiter: %w", err)
 	}
 	r.Route("/api", func(r chi.Router) {
-		r.Use(rchi.Chi(rchi.ChiConfig{
+		r.Use(rchi.New(rchi.Config{
 			Limiter:      apiLimiter,
 			KeyExtractor: rateshield.KeyByIPAndEndpoint,
 		}))

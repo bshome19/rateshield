@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/bshome19/rateshield"
-	"github.com/bshome19/rateshield/algorithms"
 	"github.com/bshome19/rateshield/middleware"
 	"github.com/bshome19/rateshield/store"
 	rstore "github.com/bshome19/rateshield/store/redis"
@@ -67,7 +66,7 @@ func run() error {
 		memStore := store.NewMemory()
 		storeName = "In-Memory"
 
-		limiter, err = algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
+		limiter, err = rateshield.NewSlidingWindowLog(rateshield.SlidingWindowLogConfig{
 			Limit:  100,
 			Window: time.Minute,
 			Store:  memStore,
@@ -90,7 +89,7 @@ func run() error {
 			return fmt.Errorf("failed to create Redis store: %w", err)
 		}
 
-		limiter, err = algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
+		limiter, err = rateshield.NewSlidingWindowLog(rateshield.SlidingWindowLogConfig{
 			Limit:  100,
 			Window: time.Minute,
 			Store:  redisStore,

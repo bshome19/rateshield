@@ -8,16 +8,22 @@ import (
 )
 
 // Stdlib returns a middleware for the standard net/http library (also directly compatible with Chi).
-// It panics if cfg.Limiter is nil.
+// It panics for a nil Limiter, or a StoreErrorHandler without FailClosed.
 func Stdlib(cfg Config) func(http.Handler) http.Handler {
 	if cfg.Limiter == nil {
 		panic("rateshield: rate limiting middleware requires a non-nil Limiter")
 	}
+	if cfg.StoreErrorHandler != nil && cfg.FailStrategy != rateshield.FailClosed {
+		panic("rateshield: StoreErrorHandler is only used with FailStrategy: rateshield.FailClosed")
+	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = rateshield.KeyByIP
 	}
-	if cfg.ErrorHandler == nil {
-		cfg.ErrorHandler = DefaultErrorHandler
+	if cfg.DeniedHandler == nil {
+		cfg.DeniedHandler = DefaultDeniedHandler
+	}
+	if cfg.StoreErrorHandler == nil {
+		cfg.StoreErrorHandler = defaultStoreErrorHandler
 	}
 
 	return func(next http.Handler) http.Handler {
@@ -35,7 +41,7 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 			result, err := cfg.Limiter.Allow(r.Context(), key)
 			if err != nil {
 				if cfg.FailStrategy == rateshield.FailClosed {
-					http.Error(w, "rate limit store error", http.StatusInternalServerError)
+					cfg.StoreErrorHandler(w, r, err)
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -47,8 +53,7 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 			if !result.Allowed {
 				var numBuf [20]byte
 				w.Header().Set("Retry-After", string(strconv.AppendInt(numBuf[:0], FormatDeniedRetryAfterSeconds(result.RetryAfter), 10)))
-				resCopy := result
-				cfg.ErrorHandler(w, r, &resCopy)
+				cfg.DeniedHandler(w, r, result)
 				return
 			}
 

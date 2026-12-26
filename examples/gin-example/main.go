@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/bshome19/rateshield"
-	"github.com/bshome19/rateshield/algorithms"
 	rgin "github.com/bshome19/rateshield/middleware/gin"
 	"github.com/bshome19/rateshield/store"
 	"github.com/gin-gonic/gin"
@@ -26,7 +25,7 @@ func run() error {
 	memStore := store.NewMemory()
 
 	// Create a limiter: 10 requests per minute
-	limiter, err := algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
+	limiter, err := rateshield.NewSlidingWindowLog(rateshield.SlidingWindowLogConfig{
 		Limit:  10,
 		Window: time.Minute,
 		Store:  memStore,
@@ -45,9 +44,9 @@ func run() error {
 	r.Use(gin.Recovery())
 
 	// Apply global rate limiting by IP
-	r.Use(rgin.Gin(rgin.GinConfig{
+	r.Use(rgin.New(rgin.Config{
 		Limiter:      limiter,
-		KeyExtractor: rateshield.KeyByIP,
+		KeyExtractor: rgin.KeyFromRequest(rateshield.KeyByIP),
 	}))
 
 	// Public endpoint
@@ -59,7 +58,7 @@ func run() error {
 	})
 
 	// API endpoint with stricter limits
-	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
 		Rate:     2,
 		Capacity: 5,
 		Store:    memStore,
@@ -69,9 +68,9 @@ func run() error {
 	}
 
 	api := r.Group("/api")
-	api.Use(rgin.Gin(rgin.GinConfig{
+	api.Use(rgin.New(rgin.Config{
 		Limiter:      apiLimiter,
-		KeyExtractor: rateshield.KeyByIPAndEndpoint,
+		KeyExtractor: rgin.KeyFromRequest(rateshield.KeyByIPAndEndpoint),
 	}))
 
 	api.GET("/data", func(c *gin.Context) {

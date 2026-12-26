@@ -14,8 +14,8 @@ const (
 	// TokenBucketAlgorithm uses the token bucket algorithm.
 	TokenBucketAlgorithm Algorithm = iota
 
-	// SlidingWindowAlgorithm uses the sliding window log algorithm.
-	SlidingWindowAlgorithm
+	// SlidingWindowLogAlgorithm uses the sliding window log algorithm.
+	SlidingWindowLogAlgorithm
 
 	// FixedWindowAlgorithm uses the fixed window algorithm.
 	FixedWindowAlgorithm
@@ -140,7 +140,7 @@ func (o *options) validate() error {
 			return fmt.Errorf("%w: WithLimit and WithWindow do not apply to the token bucket algorithm; "+
 				"use WithRate and WithCapacity, or select a window algorithm using WithAlgorithm", ErrInvalidConfig)
 		}
-	case FixedWindowAlgorithm, SlidingWindowAlgorithm, SlidingWindowCounterAlgorithm:
+	case FixedWindowAlgorithm, SlidingWindowLogAlgorithm, SlidingWindowCounterAlgorithm:
 		if o.rateSet || o.capacitySet {
 			return fmt.Errorf("%w: WithRate and WithCapacity apply only to the token bucket algorithm; "+
 				"use WithLimit and WithWindow", ErrInvalidConfig)
@@ -212,8 +212,8 @@ func newLimiter(o *options, s store.Store) (storeOwner, error) {
 			Hooks:          o.hooks,
 			PolicyResolver: o.policyResolver,
 		})
-	case SlidingWindowAlgorithm:
-		return NewSlidingWindow(SlidingWindowConfig{
+	case SlidingWindowLogAlgorithm:
+		return NewSlidingWindowLog(SlidingWindowLogConfig{
 			Name:           o.name,
 			Limit:          o.limit,
 			Window:         o.window,

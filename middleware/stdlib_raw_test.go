@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/store"
 )
 
@@ -13,7 +13,7 @@ func TestRawGo_WithoutFramework(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	limiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
 		Rate:     5,
 		Capacity: 3,
 		Store:    memStore,

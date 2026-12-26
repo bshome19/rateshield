@@ -11,8 +11,8 @@ import (
 	gofiber "github.com/gofiber/fiber/v2"
 )
 
-// FiberConfig holds the configuration for Fiber rate limiting middleware.
-type FiberConfig struct {
+// Config holds the configuration for Fiber rate limiting middleware.
+type Config struct {
 	// Limiter is the rate limiter instance. Required: a nil Limiter panics when the middleware is created.
 	Limiter rateshield.Limiter
 
@@ -24,8 +24,14 @@ type FiberConfig struct {
 	// to prevent header spoofing.
 	KeyExtractor func(c *gofiber.Ctx) string
 
-	// ErrorHandler is called when rate limit is exceeded.
-	ErrorHandler func(c *gofiber.Ctx, result *rateshield.Result) error
+	// DeniedHandler responds to requests over the limit. The rate limit and Retry-After headers
+	// are already set. Defaults to a JSON 429 response.
+	DeniedHandler func(c *gofiber.Ctx, result rateshield.Result) error
+
+	// StoreErrorHandler responds to requests blocked because the limiter's store failed. It requires
+	// FailStrategy: FailClosed, since FailOpen lets those requests through; creating the middleware
+	// panics otherwise. Defaults to a 503 response. To observe store errors, use rateshield.Hooks.
+	StoreErrorHandler func(c *gofiber.Ctx, err error) error
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
 	FailStrategy rateshield.FailStrategy
@@ -34,16 +40,23 @@ type FiberConfig struct {
 	Skip func(c *gofiber.Ctx) bool
 }
 
-// Fiber returns a Fiber middleware for rate limiting. It panics if cfg.Limiter is nil.
-func Fiber(cfg FiberConfig) gofiber.Handler {
+// New returns a Fiber middleware for rate limiting.
+// It panics for a nil Limiter, or a StoreErrorHandler without FailClosed.
+func New(cfg Config) gofiber.Handler {
 	if cfg.Limiter == nil {
 		panic("rateshield: rate limiting middleware requires a non-nil Limiter")
+	}
+	if cfg.StoreErrorHandler != nil && cfg.FailStrategy != rateshield.FailClosed {
+		panic("rateshield: StoreErrorHandler is only used with FailStrategy: rateshield.FailClosed")
 	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = clientIP
 	}
-	if cfg.ErrorHandler == nil {
-		cfg.ErrorHandler = defaultFiberErrorHandler
+	if cfg.DeniedHandler == nil {
+		cfg.DeniedHandler = defaultDeniedHandler
+	}
+	if cfg.StoreErrorHandler == nil {
+		cfg.StoreErrorHandler = defaultStoreErrorHandler
 	}
 
 	return func(c *gofiber.Ctx) error {
@@ -60,7 +73,7 @@ func Fiber(cfg FiberConfig) gofiber.Handler {
 		result, err := cfg.Limiter.Allow(c.UserContext(), strings.Clone(key))
 		if err != nil {
 			if cfg.FailStrategy == rateshield.FailClosed {
-				return c.Status(gofiber.StatusInternalServerError).SendString("rate limit store error")
+				return cfg.StoreErrorHandler(c, err)
 			}
 			return c.Next()
 		}
@@ -76,8 +89,7 @@ func Fiber(cfg FiberConfig) gofiber.Handler {
 
 		if !result.Allowed {
 			c.Set("Retry-After", strconv.FormatInt(middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter), 10))
-			resCopy := result
-			return cfg.ErrorHandler(c, &resCopy)
+			return cfg.DeniedHandler(c, result)
 		}
 
 		return c.Next()
@@ -89,50 +101,54 @@ func clientIP(c *gofiber.Ctx) string {
 	return rateshield.MaskIPv6(c.IP(), 64)
 }
 
-func defaultFiberErrorHandler(c *gofiber.Ctx, result *rateshield.Result) error {
+func defaultStoreErrorHandler(c *gofiber.Ctx, _ error) error {
+	return c.Status(gofiber.StatusServiceUnavailable).SendString("rate limit store error")
+}
+
+func defaultDeniedHandler(c *gofiber.Ctx, result rateshield.Result) error {
 	return c.Status(gofiber.StatusTooManyRequests).JSON(gofiber.Map{
 		"error":       "rate limit exceeded",
 		"retry_after": middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter),
 	})
 }
 
-// FiberSimple is a simplified Fiber middleware that uses sensible defaults.
-func FiberSimple(limiter rateshield.Limiter) gofiber.Handler {
-	return Fiber(FiberConfig{
+// NewSimple is a simplified Fiber middleware that uses sensible defaults.
+func NewSimple(limiter rateshield.Limiter) gofiber.Handler {
+	return New(Config{
 		Limiter: limiter,
 	})
 }
 
-// FiberKeyByIP returns a key extractor that uses the client IP, with IPv6 addresses grouped by /64.
-func FiberKeyByIP() func(c *gofiber.Ctx) string {
+// KeyByIP returns a key extractor that uses the client IP, with IPv6 addresses grouped by /64.
+func KeyByIP() func(c *gofiber.Ctx) string {
 	return clientIP
 }
 
-// FiberKeyByHeader returns a key extractor that uses a header value.
-func FiberKeyByHeader(header string) func(c *gofiber.Ctx) string {
+// KeyByHeader returns a key extractor that uses a header value.
+func KeyByHeader(header string) func(c *gofiber.Ctx) string {
 	return func(c *gofiber.Ctx) string {
 		return c.Get(header)
 	}
 }
 
-// FiberKeyByRoute returns a key extractor that uses the HTTP method and raw request path (c.Path()).
+// KeyByPath returns a key extractor that uses the HTTP method and raw request path (c.Path()).
 // For parameterized routes with high ID cardinality, prefer c.Route().Path instead.
-func FiberKeyByRoute() func(c *gofiber.Ctx) string {
+func KeyByPath() func(c *gofiber.Ctx) string {
 	return func(c *gofiber.Ctx) string {
 		return c.Method() + ":" + c.Path()
 	}
 }
 
-// FiberKeyByIPAndRoute returns a key extractor combining client IP, HTTP method, and raw request path (c.Path()).
+// KeyByIPAndPath returns a key extractor combining client IP, HTTP method, and raw request path (c.Path()).
 // For parameterized routes with high ID cardinality, prefer c.Route().Path instead.
-func FiberKeyByIPAndRoute() func(c *gofiber.Ctx) string {
+func KeyByIPAndPath() func(c *gofiber.Ctx) string {
 	return func(c *gofiber.Ctx) string {
 		return clientIP(c) + ":" + c.Method() + ":" + c.Path()
 	}
 }
 
-// FiberKeyByUserID returns a key extractor that uses a user ID from header.
-func FiberKeyByUserID(header string) func(c *gofiber.Ctx) string {
+// KeyByUserID returns a key extractor that uses a user ID from header.
+func KeyByUserID(header string) func(c *gofiber.Ctx) string {
 	return func(c *gofiber.Ctx) string {
 		userID := c.Get(header)
 		if userID == "" {

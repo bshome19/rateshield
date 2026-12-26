@@ -95,7 +95,7 @@ limiter, err := rateshield.New(
 ### Configuration:
 ```go
 limiter, err := rateshield.New(
-    rateshield.WithAlgorithm(rateshield.SlidingWindowAlgorithm),
+    rateshield.WithAlgorithm(rateshield.SlidingWindowLogAlgorithm),
     rateshield.WithLimit(100),
     rateshield.WithWindow(time.Minute),
 )
