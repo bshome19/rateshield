@@ -1,7 +1,6 @@
 package rateshield
 
 import (
-	"net/http"
 	"testing"
 	"time"
 
@@ -21,8 +20,6 @@ func TestOptions_Apply(t *testing.T) {
 		WithWindow(5*time.Minute),
 		WithStore(mem),
 		WithTTL(10*time.Minute),
-		WithFailStrategy(FailClosed),
-		WithKeyExtractor(func(r *http.Request) string { return "custom" }),
 	)
 
 	if opts.Algorithm != SlidingWindowCounterAlgorithm {
@@ -45,9 +42,6 @@ func TestOptions_Apply(t *testing.T) {
 	}
 	if opts.TTL != 10*time.Minute {
 		t.Errorf("expected TTL 10m, got %v", opts.TTL)
-	}
-	if opts.FailStrategy != FailClosed {
-		t.Errorf("expected FailClosed strategy")
 	}
 }
 

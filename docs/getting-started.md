@@ -43,7 +43,10 @@ redisStore, err := rstore.New(rstore.Config{
     Client: redisClient,
     Prefix: "ratelimit:",
 })
+defer redisStore.Close()
 ```
+
+You close the stores you create. A limiter's `Close` only closes the in-memory store that `rateshield.New` creates when you do not pass one.
 
 ### 2. Create a Limiter
 

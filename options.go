@@ -47,16 +47,6 @@ type Options struct {
 	// TTL is how long to keep state in storage.
 	TTL time.Duration
 
-	// KeyExtractor is a middleware-layer option stored on Options for callers that share
-	// configuration with HTTP adapters. It is NOT consumed by New().
-	KeyExtractor KeyExtractor
-
-	// FailStrategy is a middleware-layer option stored on Options (default: FailOpen).
-	// It is NOT consumed by New(); pass it to middleware.Config (or Gin/Fiber/Echo/Chi configs).
-	// FailOpen prioritizes general availability; auth, login, OTP, and payment endpoints
-	// should explicitly configure FailClosed.
-	FailStrategy FailStrategy
-
 	// Hooks optionally receives lifecycle callbacks (allow, deny, error).
 	// To also observe fallback transitions, wire Hooks.OnFallback into store.FallbackConfig.OnFallback.
 	Hooks Hooks
@@ -123,7 +113,7 @@ func WithWindow(window time.Duration) Option {
 	}
 }
 
-// WithStore sets the storage backend.
+// WithStore sets the storage backend. The caller closes it; the limiter's Close does not.
 func WithStore(s store.Store) Option {
 	return func(o *Options) {
 		o.Store = s
@@ -134,24 +124,6 @@ func WithStore(s store.Store) Option {
 func WithTTL(ttl time.Duration) Option {
 	return func(o *Options) {
 		o.TTL = ttl
-	}
-}
-
-// WithKeyExtractor sets KeyExtractor on Options for middleware-layer consumption.
-// It is NOT consumed by New().
-func WithKeyExtractor(ke KeyExtractor) Option {
-	return func(o *Options) {
-		o.KeyExtractor = ke
-	}
-}
-
-// WithFailStrategy sets FailStrategy on Options for middleware-layer consumption.
-// It is NOT consumed by New(); configure FailStrategy on your HTTP middleware config.
-// FailOpen favors general availability; security-sensitive endpoints such as
-// auth, login, OTP, and payment routes should explicitly configure FailClosed.
-func WithFailStrategy(strategy FailStrategy) Option {
-	return func(o *Options) {
-		o.FailStrategy = strategy
 	}
 }
 
@@ -172,13 +144,12 @@ func WithPolicyResolver(resolver PolicyResolver) Option {
 // DefaultOptions returns the default options.
 func DefaultOptions() *Options {
 	return &Options{
-		Algorithm:    TokenBucketAlgorithm,
-		Rate:         10,
-		Capacity:     20,
-		Limit:        100,
-		Window:       time.Minute,
-		TTL:          time.Hour,
-		FailStrategy: FailOpen,
+		Algorithm: TokenBucketAlgorithm,
+		Rate:      10,
+		Capacity:  20,
+		Limit:     100,
+		Window:    time.Minute,
+		TTL:       time.Hour,
 	}
 }
 
@@ -209,9 +180,10 @@ func (o *Options) validate() error {
 }
 
 // New creates a new Limiter configured with the provided functional options.
-// If no storage backend is specified via WithStore, a high-performance in-memory store is created automatically.
+// If no storage backend is specified via WithStore, an in-memory store is created, and the limiter's
+// Close closes it.
 // Options that the selected algorithm does not use are rejected with ErrInvalidConfig.
-// Middleware-only options (WithKeyExtractor, WithFailStrategy) are not consumed by New().
+// How requests are keyed and what happens when the store fails are set on the HTTP middleware config.
 func New(opts ...Option) (Limiter, error) {
 	o := DefaultOptions()
 	o.Apply(opts...)
@@ -232,10 +204,19 @@ func New(opts ...Option) (Limiter, error) {
 		}
 		return nil, err
 	}
+	if o.Store == nil {
+		lim.ownStore()
+	}
 	return lim, nil
 }
 
-func newLimiter(o *Options, s store.Store) (Limiter, error) {
+// storeOwner is implemented by the built-in limiters. After ownStore, Close closes the store.
+type storeOwner interface {
+	Limiter
+	ownStore()
+}
+
+func newLimiter(o *Options, s store.Store) (storeOwner, error) {
 	switch o.Algorithm {
 	case TokenBucketAlgorithm:
 		return NewTokenBucket(TokenBucketConfig{

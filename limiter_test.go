@@ -461,12 +461,12 @@ func TestLimiters_HooksAndPolicyResolver(t *testing.T) {
 		t.Fatalf("pro tier 4th req should deny: res=%+v err=%v", res, err)
 	}
 
-	// Invalid dynamic policy rejected
-	if _, err := fw.Allow(ctx, "bad:tenant"); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("expected ErrInvalidConfig for bad policy, got %v", err)
+	// Invalid dynamic policy falls back to the default limit=1 and is reported
+	if res, err := fw.Allow(ctx, "bad:tenant"); err != nil || !res.Allowed || res.Limit != 1 {
+		t.Fatalf("bad policy: res=%+v err=%v, want the default limit", res, err)
 	}
 
-	if allows != 4 || denies != 2 || hookErrs != 0 {
+	if allows != 5 || denies != 2 || hookErrs != 1 {
 		t.Fatalf("unexpected hook counts: allows=%d denies=%d errs=%d", allows, denies, hookErrs)
 	}
 
@@ -517,11 +517,14 @@ func TestLimiters_PropagateScaledFallbackLimit(t *testing.T) {
 	secondary := store.NewMemory()
 	defer func() { _ = secondary.Close() }()
 
-	fb := store.NewFallback(store.FallbackConfig{
+	fb, err := store.NewFallback(store.FallbackConfig{
 		Primary:             &failingPrimaryStore{err: errors.New("primary down")},
 		Secondary:           secondary,
 		FallbackScaleFactor: 0.25, // 20 * 0.25 = 5
 	})
+	if err != nil {
+		t.Fatalf("NewFallback: %v", err)
+	}
 	defer func() { _ = fb.Close() }()
 
 	fw, err := New(
@@ -558,7 +561,7 @@ func TestLimiters_RejectNaNInfRateAndWindowOverflow(t *testing.T) {
 		}
 	}
 
-	// Reject NaN / Inf rates returned by PolicyResolver.
+	// NaN / Inf rates returned by PolicyResolver must not lift the configured limit.
 	tb, err := NewTokenBucket(TokenBucketConfig{
 		Rate:     10,
 		Capacity: 5,
@@ -576,11 +579,10 @@ func TestLimiters_RejectNaNInfRateAndWindowOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTokenBucket: %v", err)
 	}
-	if _, err := tb.Allow(ctx, "nan"); !errors.Is(err, ErrInvalidConfig) {
-		t.Errorf("expected ErrInvalidConfig for NaN policy rate, got %v", err)
-	}
-	if _, err := tb.Allow(ctx, "inf"); !errors.Is(err, ErrInvalidConfig) {
-		t.Errorf("expected ErrInvalidConfig for Inf policy rate, got %v", err)
+	for _, key := range []string{"nan", "inf"} {
+		if res, err := tb.AllowN(ctx, key, 6); err != nil || res.Allowed || res.Limit != 5 {
+			t.Errorf("%s policy rate: res=%+v err=%v, want cost 6 denied by capacity 5", key, res, err)
+		}
 	}
 
 	// Window * 2 overflow guard across all window limiters.

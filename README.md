@@ -188,6 +188,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer redisStore.Close() // you close the stores you create; limiter.Close leaves them open
 
 	// Sliding Window Counter limiter backed by Redis Cluster-safe Lua scripts
 	limiter, err := rateshield.New(
@@ -199,7 +200,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer limiter.Close()
+	_ = limiter // use it directly or in middleware
 }
 ```
 
@@ -222,19 +223,22 @@ hooks := rateshield.HookFuncs{
 	OnFallbackFunc: func(key string, err error) { log.Printf("fallback for %s: %v", key, err) },
 }
 
-resilientStore := store.NewFallback(store.FallbackConfig{
+resilientStore, err := store.NewFallback(store.FallbackConfig{
 	Primary:             primaryRedis,
 	Secondary:           secondaryMem,
 	FallbackScaleFactor: 0.25, // e.g., 4 API replicas
 	OnFallback:          hooks.OnFallback,
 })
+if err != nil {
+	log.Fatal(err)
+}
+defer resilientStore.Close() // also closes Primary and Secondary
 
 limiter, _ := rateshield.New(
 	rateshield.WithAlgorithm(rateshield.TokenBucketAlgorithm),
 	rateshield.WithStore(resilientStore),
 	rateshield.WithHooks(hooks),
 )
-defer limiter.Close()
 ```
 
 ---
@@ -254,6 +258,8 @@ limiter, _ := rateshield.New(
 	}),
 )
 ```
+
+If the resolver returns an unusable policy, such as `Limit: 0`, the limiter's own limits apply and `Hooks.OnError` receives `ErrInvalidConfig`. To block a tenant entirely, reject its requests before the limiter.
 
 ---
 
@@ -342,13 +348,16 @@ r.Use(rchi.ChiSimple(limiter))
 
 | Key Extractor | Description | Recommended Use Case |
 | :--- | :--- | :--- |
-| `KeyByIP` / `KeyByRealIP` | Reads **only** `RemoteAddr` (port stripped) | **Safe default** for direct internet exposure |
+| `KeyByIP` | Reads **only** `RemoteAddr` (port stripped) and groups IPv6 by `/64`, the block one client normally controls | **Safe default** for direct internet exposure |
+| `KeyByRealIP` | Like `KeyByIP`, but keeps exact IPv6 addresses | When each IPv6 address is a separate client |
 | `NewTrustedIPExtractor(cfg)` | Trusts `X-Forwarded-For` / `X-Real-IP` **only** when `RemoteAddr` matches `TrustedProxies` / `TrustedProxyPrefixes`, walking right-to-left; supports `IPv6PrefixBits: 64` | **Behind reverse proxy** (Nginx, ALB, Envoy, Cloudflare) |
 | `KeyByTrustedHops(hops)` | Picks the IP `hops` positions from the right of `X-Forwarded-For` | Managed edge proxies with dynamic IPs |
-| `KeyByIPv6Prefix(64, base)` | Masks extracted IPv6 addresses to `/64` (leaves IPv4 untouched) | Defending against IPv6 subnet rotation |
-| `KeyByHeader(name)` | Rate limits by HTTP header value (e.g., `X-API-Key`) | API keys, Bearer tokens |
+| `KeyByIPv6Prefix(48, base)` | Masks extracted IPv6 addresses to the given prefix (leaves IPv4 untouched) | Defending against clients that control more than a `/64` |
+| `KeyByHeader(name)` | Rate limits by HTTP header value (e.g., `X-API-Key`) | API keys or tokens validated **before** the rate limiter |
 | `KeyByUserID(header)` | Uses User ID header with fallback to `KeyByIP` | Authenticated user sessions |
 | `KeyByEndpoint` | Rate limits by `METHOD:Path` (raw path; prefer router route templates for parameterized routes) | Endpoint-level global rate limits |
+
+If an extractor returns an empty key, for example because the header is missing, the middleware limits by client IP instead. Use `Skip` to exempt requests.
 
 > 🔒 **Security Tip — `FailOpen` vs. `FailClosed`:** `FailOpen` prioritizes general API availability when the storage backend is unreachable. For **auth, login, OTP, password reset, and payment endpoints**, explicitly configure `FailClosed` on the middleware config to prevent brute-force bypasses during outages.
 
@@ -379,10 +388,10 @@ r.Use(rchi.ChiSimple(limiter))
 | `WithWindow(win)` | Window duration (window algorithms only) | `1 * time.Minute` |
 | `WithStore(store)` | Storage backend | `store.NewMemory()` |
 | `WithTTL(ttl)` | State retention duration (raised automatically to cover a full token bucket refill) | `1 * time.Hour` |
-| `WithFailStrategy(strategy)` | Middleware-layer error behavior stored on `Options` (`FailOpen` / `FailClosed`); not consumed by `New()` | `FailOpen` |
-| `WithKeyExtractor(fn)` | Middleware-layer HTTP key extractor stored on `Options`; not consumed by `New()` | `KeyByIP` |
 | `WithHooks(hooks)` | Lifecycle observability callbacks | `nil` |
 | `WithPolicyResolver(fn)` | Dynamic per-key / per-tenant quota resolver | `nil` |
+
+`FailStrategy` and `KeyExtractor` are set on the HTTP middleware config, not on the limiter.
 
 ---
 

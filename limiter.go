@@ -46,7 +46,8 @@ type Limiter interface {
 	// Reset resets the rate limit for a given key.
 	Reset(ctx context.Context, key string) error
 
-	// Close releases any underlying resources (e.g., store cleanup tickers or connections).
+	// Close releases resources the limiter owns, such as the in-memory store New creates by default.
+	// It does not close a store supplied by the caller, which other limiters may share.
 	Close() error
 }
 

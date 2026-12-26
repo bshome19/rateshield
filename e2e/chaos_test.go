@@ -37,7 +37,7 @@ func TestE2E_ChaosRedisOutageFailover(t *testing.T) {
 	secondaryStore := store.NewMemory()
 
 	var errorCallbackCount atomic.Int64
-	fallbackStore := store.NewFallback(store.FallbackConfig{
+	fallbackStore, err := store.NewFallback(store.FallbackConfig{
 		Primary:          primaryStore,
 		Secondary:        secondaryStore,
 		FailureThreshold: 1,
@@ -47,6 +47,10 @@ func TestE2E_ChaosRedisOutageFailover(t *testing.T) {
 			errorCallbackCount.Add(1)
 		},
 	})
+	if err != nil {
+		mr.Close()
+		t.Fatalf("failed to create fallback store: %v", err)
+	}
 	defer func() { _ = fallbackStore.Close() }()
 
 	limiter, err := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{

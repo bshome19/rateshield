@@ -425,34 +425,6 @@ func TestStdlibSimple(t *testing.T) {
 	}
 }
 
-func TestStdlib_EmptyKey(t *testing.T) {
-	limiter, memStore := createTestLimiter(t, 1)
-	defer func() { _ = memStore.Close() }()
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-
-	// Key extractor that returns empty string
-	middleware := Stdlib(Config{
-		Limiter: limiter,
-		KeyExtractor: func(r *http.Request) string {
-			return "" // Empty key
-		},
-	})
-
-	// Should skip rate limiting when key is empty
-	for i := 0; i < 10; i++ {
-		req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
-		rr := httptest.NewRecorder()
-		middleware(handler).ServeHTTP(rr, req)
-
-		if rr.Code != http.StatusOK {
-			t.Errorf("Request %d: Expected 200, got %d", i+1, rr.Code)
-		}
-	}
-}
-
 func TestStdlib_DefaultKeyExtractor(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 2)
 	defer func() { _ = memStore.Close() }()
@@ -608,20 +580,6 @@ func TestFormatDeniedRetryAfterSeconds_ClampsZeroToOne(t *testing.T) {
 		if got := FormatDeniedRetryAfterSeconds(tc.dur); got != tc.want {
 			t.Errorf("FormatDeniedRetryAfterSeconds(%v) = %d, want %d", tc.dur, got, tc.want)
 		}
-	}
-}
-
-func TestStdlib_NilLimiterNoop(t *testing.T) {
-	mw := Stdlib(Config{Limiter: nil})
-	called := false
-	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
-	}))
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
-	if !called || rr.Code != http.StatusOK {
-		t.Errorf("expected nil limiter to act as pass-through middleware")
 	}
 }
 

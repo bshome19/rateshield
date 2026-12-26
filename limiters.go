@@ -56,9 +56,39 @@ type Policy struct {
 
 // PolicyResolver dynamically resolves rate-limit parameters for a given key.
 // Returning ok=false falls back to the limiter's statically configured parameters.
+// An unusable policy (e.g., a zero Limit) also falls back to them, and is reported to Hooks.OnError
+// as ErrInvalidConfig. To block a key entirely, reject the request before calling the limiter.
 // Note: changing Window mid-flight for the same key shifts bucket numbering (windowNum)
 // for Fixed Window and Sliding Window Counter algorithms.
 type PolicyResolver func(key string) (policy Policy, ok bool)
+
+func reportInvalidPolicy(h Hooks, key string, p Policy) {
+	if h != nil {
+		h.OnError(key, fmt.Errorf("%w: policy resolver returned an unusable policy %+v; using the limiter's own limits", ErrInvalidConfig, p))
+	}
+}
+
+// resolveWindowPolicy returns the parameters to enforce for key: those from the resolver if it
+// provides a usable policy, otherwise the limiter's own.
+func resolveWindowPolicy(resolver PolicyResolver, h Hooks, key string, limit int64, window, ttl time.Duration) (int64, time.Duration, time.Duration) {
+	if resolver == nil {
+		return limit, window, ttl
+	}
+	p, ok := resolver(key)
+	if !ok {
+		return limit, window, ttl
+	}
+	if p.Limit <= 0 || p.Window <= 0 || p.TTL < 0 {
+		reportInvalidPolicy(h, key, p)
+		return limit, window, ttl
+	}
+	if p.TTL > 0 {
+		ttl = p.TTL
+	} else if ttl < p.Window {
+		ttl = defaultWindowTTL(p.Window)
+	}
+	return p.Limit, p.Window, ttl
+}
 
 // ==========================================
 // Token Bucket Limiter
@@ -72,7 +102,7 @@ type TokenBucketConfig struct {
 	// Capacity is the maximum number of tokens (burst size).
 	Capacity int64
 
-	// Store is the storage backend.
+	// Store is the storage backend. The caller closes it; the limiter's Close does not.
 	Store store.Store
 
 	// TTL is how long to keep state in storage (default: 1 hour). It is raised automatically
@@ -99,6 +129,7 @@ type TokenBucket struct {
 	ttl            time.Duration
 	hooks          Hooks
 	policyResolver PolicyResolver
+	ownsStore      bool
 }
 
 // validateAllowArgs enforces non-empty keys and positive request costs across all limiters.
@@ -169,12 +200,13 @@ func (tb *TokenBucket) AllowNFast(ctx context.Context, key string, n int64) (Res
 	if tb.policyResolver != nil {
 		if p, ok := tb.policyResolver(key); ok {
 			if !isValidRate(p.Rate) || p.Capacity <= 0 || p.TTL < 0 {
-				return Result{}, ErrInvalidConfig
-			}
-			rate = p.Rate
-			capacity = p.Capacity
-			if p.TTL > 0 {
-				ttl = p.TTL
+				reportInvalidPolicy(tb.hooks, key, p)
+			} else {
+				rate = p.Rate
+				capacity = p.Capacity
+				if p.TTL > 0 {
+					ttl = p.TTL
+				}
 			}
 		}
 	}
@@ -218,10 +250,15 @@ func (tb *TokenBucket) Reset(ctx context.Context, key string) error {
 	return tb.store.Reset(ctx, tb.keyPrefix+key)
 }
 
-// Close releases any resources associated with the limiter store.
+// Close closes the store if New created it. A store supplied by the caller stays open.
 func (tb *TokenBucket) Close() error {
+	if !tb.ownsStore {
+		return nil
+	}
 	return tb.store.Close()
 }
+
+func (tb *TokenBucket) ownStore() { tb.ownsStore = true }
 
 // ==========================================
 // Fixed Window Limiter
@@ -235,7 +272,7 @@ type FixedWindowConfig struct {
 	// Window is the duration of the fixed window.
 	Window time.Duration
 
-	// Store is the storage backend.
+	// Store is the storage backend. The caller closes it; the limiter's Close does not.
 	Store store.Store
 
 	// TTL is how long to keep state in storage (default: 2x window).
@@ -261,6 +298,7 @@ type FixedWindow struct {
 	ttl            time.Duration
 	hooks          Hooks
 	policyResolver PolicyResolver
+	ownsStore      bool
 }
 
 // NewFixedWindow creates a new FixedWindow rate limiter.
@@ -314,23 +352,7 @@ func (fw *FixedWindow) AllowNFast(ctx context.Context, key string, n int64) (Res
 		return Result{}, err
 	}
 
-	limit := fw.limit
-	window := fw.window
-	ttl := fw.ttl
-	if fw.policyResolver != nil {
-		if p, ok := fw.policyResolver(key); ok {
-			if p.Limit <= 0 || p.Window <= 0 || p.TTL < 0 {
-				return Result{}, ErrInvalidConfig
-			}
-			limit = p.Limit
-			window = p.Window
-			if p.TTL > 0 {
-				ttl = p.TTL
-			} else if ttl < window {
-				ttl = defaultWindowTTL(window)
-			}
-		}
-	}
+	limit, window, ttl := resolveWindowPolicy(fw.policyResolver, fw.hooks, key, fw.limit, fw.window, fw.ttl)
 
 	evalRes, err := fw.store.AllowFixedWindow(ctx, fw.keyPrefix+key, limit, window, n, ttl)
 	if err != nil {
@@ -369,10 +391,15 @@ func (fw *FixedWindow) Reset(ctx context.Context, key string) error {
 	return fw.store.Reset(ctx, fw.keyPrefix+key)
 }
 
-// Close releases any resources associated with the limiter store.
+// Close closes the store if New created it. A store supplied by the caller stays open.
 func (fw *FixedWindow) Close() error {
+	if !fw.ownsStore {
+		return nil
+	}
 	return fw.store.Close()
 }
+
+func (fw *FixedWindow) ownStore() { fw.ownsStore = true }
 
 // ==========================================
 // Sliding Window Counter Limiter
@@ -386,7 +413,7 @@ type SlidingWindowCounterConfig struct {
 	// Window is the duration of the sliding window.
 	Window time.Duration
 
-	// Store is the storage backend.
+	// Store is the storage backend. The caller closes it; the limiter's Close does not.
 	Store store.Store
 
 	// TTL is how long to keep state in storage (default: 2x window).
@@ -412,6 +439,7 @@ type SlidingWindowCounter struct {
 	ttl            time.Duration
 	hooks          Hooks
 	policyResolver PolicyResolver
+	ownsStore      bool
 }
 
 // NewSlidingWindowCounter creates a new SlidingWindowCounter rate limiter.
@@ -465,23 +493,7 @@ func (swc *SlidingWindowCounter) AllowNFast(ctx context.Context, key string, n i
 		return Result{}, err
 	}
 
-	limit := swc.limit
-	window := swc.window
-	ttl := swc.ttl
-	if swc.policyResolver != nil {
-		if p, ok := swc.policyResolver(key); ok {
-			if p.Limit <= 0 || p.Window <= 0 || p.TTL < 0 {
-				return Result{}, ErrInvalidConfig
-			}
-			limit = p.Limit
-			window = p.Window
-			if p.TTL > 0 {
-				ttl = p.TTL
-			} else if ttl < window {
-				ttl = defaultWindowTTL(window)
-			}
-		}
-	}
+	limit, window, ttl := resolveWindowPolicy(swc.policyResolver, swc.hooks, key, swc.limit, swc.window, swc.ttl)
 
 	evalRes, err := swc.store.AllowSlidingWindowCounter(ctx, swc.keyPrefix+key, limit, window, n, ttl)
 	if err != nil {
@@ -520,10 +532,15 @@ func (swc *SlidingWindowCounter) Reset(ctx context.Context, key string) error {
 	return swc.store.Reset(ctx, swc.keyPrefix+key)
 }
 
-// Close releases any resources associated with the limiter store.
+// Close closes the store if New created it. A store supplied by the caller stays open.
 func (swc *SlidingWindowCounter) Close() error {
+	if !swc.ownsStore {
+		return nil
+	}
 	return swc.store.Close()
 }
+
+func (swc *SlidingWindowCounter) ownStore() { swc.ownsStore = true }
 
 // ==========================================
 // Sliding Window Log Limiter
@@ -537,7 +554,7 @@ type SlidingWindowConfig struct {
 	// Window is the duration of the sliding window.
 	Window time.Duration
 
-	// Store is the storage backend.
+	// Store is the storage backend. The caller closes it; the limiter's Close does not.
 	Store store.Store
 
 	// TTL is how long to keep state in storage (default: 2x window).
@@ -563,6 +580,7 @@ type SlidingWindow struct {
 	ttl            time.Duration
 	hooks          Hooks
 	policyResolver PolicyResolver
+	ownsStore      bool
 }
 
 // NewSlidingWindow creates a new SlidingWindow rate limiter.
@@ -616,23 +634,7 @@ func (sw *SlidingWindow) AllowNFast(ctx context.Context, key string, n int64) (R
 		return Result{}, err
 	}
 
-	limit := sw.limit
-	window := sw.window
-	ttl := sw.ttl
-	if sw.policyResolver != nil {
-		if p, ok := sw.policyResolver(key); ok {
-			if p.Limit <= 0 || p.Window <= 0 || p.TTL < 0 {
-				return Result{}, ErrInvalidConfig
-			}
-			limit = p.Limit
-			window = p.Window
-			if p.TTL > 0 {
-				ttl = p.TTL
-			} else if ttl < window {
-				ttl = defaultWindowTTL(window)
-			}
-		}
-	}
+	limit, window, ttl := resolveWindowPolicy(sw.policyResolver, sw.hooks, key, sw.limit, sw.window, sw.ttl)
 
 	evalRes, err := sw.store.AllowSlidingWindowLog(ctx, sw.keyPrefix+key, limit, window, n, ttl)
 	if err != nil {
@@ -671,7 +673,12 @@ func (sw *SlidingWindow) Reset(ctx context.Context, key string) error {
 	return sw.store.Reset(ctx, sw.keyPrefix+key)
 }
 
-// Close releases any resources associated with the limiter store.
+// Close closes the store if New created it. A store supplied by the caller stays open.
 func (sw *SlidingWindow) Close() error {
+	if !sw.ownsStore {
+		return nil
+	}
 	return sw.store.Close()
 }
+
+func (sw *SlidingWindow) ownStore() { sw.ownsStore = true }

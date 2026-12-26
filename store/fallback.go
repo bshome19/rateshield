@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -29,7 +30,10 @@ type FallbackStore struct {
 
 // FallbackConfig holds configuration for FallbackStore.
 type FallbackConfig struct {
-	Primary   Store
+	// Primary is the store used while it is healthy. Required.
+	Primary Store
+
+	// Secondary serves requests while Primary is failing (default: a new Memory store).
 	Secondary Store
 
 	// OnPrimaryError is invoked when the primary store returns a non-ignored error.
@@ -47,7 +51,7 @@ type FallbackConfig struct {
 
 	// FallbackScaleFactor optionally scales down Rate, Capacity, and Limit when serving
 	// from the secondary store to avoid per-node limit amplification across N replicas
-	// (e.g. 0.25 for a 4-node cluster). Invalid values (<= 0, > 1, NaN, Inf) default to 1.0.
+	// (e.g. 0.25 for a 4-node cluster). Zero means 1.0 (no scaling); otherwise it must be in (0, 1].
 	// Scaled Capacity/Limit values are clamped to at least 1 so failover never blocks all traffic,
 	// and EvalResult.Limit reports the scaled value so HTTP headers match enforcement.
 	FallbackScaleFactor float64
@@ -63,15 +67,23 @@ type FallbackConfig struct {
 }
 
 // NewFallback creates a new FallbackStore equipped with an atomic circuit breaker.
-func NewFallback(cfg FallbackConfig) *FallbackStore {
+// It returns an error if Primary is nil or FallbackScaleFactor is out of range.
+func NewFallback(cfg FallbackConfig) (*FallbackStore, error) {
+	if cfg.Primary == nil {
+		return nil, errors.New("fallback store: Primary is required")
+	}
+	scale := cfg.FallbackScaleFactor
+	if scale == 0 {
+		scale = 1.0
+	}
+	if !(scale > 0 && scale <= 1) { // also rejects NaN
+		return nil, fmt.Errorf("fallback store: FallbackScaleFactor %v must be greater than 0 and at most 1 "+
+			"(e.g., 0.25 for 4 replicas)", scale)
+	}
+
 	sec := cfg.Secondary
 	if sec == nil {
 		sec = NewMemory()
-	}
-
-	scale := cfg.FallbackScaleFactor
-	if scale <= 0 || scale > 1 || math.IsNaN(scale) || math.IsInf(scale, 0) {
-		scale = 1.0
 	}
 
 	cb := circuit.New(circuit.Config{
@@ -88,7 +100,7 @@ func NewFallback(cfg FallbackConfig) *FallbackStore {
 		ignoreError:    cfg.IgnoreError,
 		scaleFactor:    scale,
 		breaker:        cb,
-	}
+	}, nil
 }
 
 // CircuitState represents the public state of FallbackStore's circuit breaker.
@@ -184,9 +196,6 @@ func (fs *FallbackStore) scaleFloat(v float64) float64 {
 // It returns (res, handled, err): if handled is true, the caller should return (res, err) directly;
 // otherwise the caller should fall back to the secondary store with err.
 func (fs *FallbackStore) allowPrimary(fn func() (EvalResult, error)) (EvalResult, bool, error) {
-	if fs.primary == nil {
-		return EvalResult{}, false, nil
-	}
 	allowed, gen := fs.breaker.AllowWithGeneration()
 	if !allowed {
 		return EvalResult{}, false, ErrCircuitOpen
@@ -220,19 +229,17 @@ func (fs *FallbackStore) Reset(ctx context.Context, key string) error {
 		return err
 	}
 	var firstErr error
-	if fs.primary != nil {
-		_, handled, err := fs.allowPrimary(func() (EvalResult, error) {
-			return EvalResult{}, fs.primary.Reset(ctx, key)
-		})
-		if handled && err != nil {
-			// Ignored error (e.g., context.Canceled): return immediately.
-			return err
-		}
-		if !handled {
-			fs.handleFallback(key, err)
-			if !errors.Is(err, ErrCircuitOpen) {
-				firstErr = err
-			}
+	_, handled, err := fs.allowPrimary(func() (EvalResult, error) {
+		return EvalResult{}, fs.primary.Reset(ctx, key)
+	})
+	if handled && err != nil {
+		// Ignored error (e.g., context.Canceled): return immediately.
+		return err
+	}
+	if !handled {
+		fs.handleFallback(key, err)
+		if !errors.Is(err, ErrCircuitOpen) {
+			firstErr = err
 		}
 	}
 	// Always reset secondary too — prevents stale counters surviving a Redis
@@ -253,21 +260,19 @@ func (fs *FallbackStore) AllowTokenBucket(ctx context.Context, key string, rate 
 	if handled {
 		return res, fallbackErr
 	}
-	if fs.primary != nil {
-		fs.handleFallback(key, fallbackErr)
-		if fs.scaleFactor < 1.0 {
-			scaledCap := fs.scaleInt64(capacity)
-			scaledRate := fs.scaleFloat(rate)
-			if isValidPositiveRate(scaledRate) {
-				// Capacity is floored at 1, so the scaled bucket may refill more slowly than the original.
-				ttl = refill.TTL(ttl, scaledRate, scaledCap)
-			}
-			secRes, err := fs.secondary.AllowTokenBucket(ctx, key, scaledRate, scaledCap, n, ttl)
-			if err == nil {
-				secRes.Limit = scaledCap
-			}
-			return secRes, err
+	fs.handleFallback(key, fallbackErr)
+	if fs.scaleFactor < 1.0 {
+		scaledCap := fs.scaleInt64(capacity)
+		scaledRate := fs.scaleFloat(rate)
+		if isValidPositiveRate(scaledRate) {
+			// Capacity is floored at 1, so the scaled bucket may refill more slowly than the original.
+			ttl = refill.TTL(ttl, scaledRate, scaledCap)
 		}
+		secRes, err := fs.secondary.AllowTokenBucket(ctx, key, scaledRate, scaledCap, n, ttl)
+		if err == nil {
+			secRes.Limit = scaledCap
+		}
+		return secRes, err
 	}
 	return fs.secondary.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
 }
@@ -282,16 +287,14 @@ func (fs *FallbackStore) AllowFixedWindow(ctx context.Context, key string, limit
 	if handled {
 		return res, fallbackErr
 	}
-	if fs.primary != nil {
-		fs.handleFallback(key, fallbackErr)
-		if fs.scaleFactor < 1.0 {
-			scaledLimit := fs.scaleInt64(limit)
-			secRes, err := fs.secondary.AllowFixedWindow(ctx, key, scaledLimit, window, n, ttl)
-			if err == nil {
-				secRes.Limit = scaledLimit
-			}
-			return secRes, err
+	fs.handleFallback(key, fallbackErr)
+	if fs.scaleFactor < 1.0 {
+		scaledLimit := fs.scaleInt64(limit)
+		secRes, err := fs.secondary.AllowFixedWindow(ctx, key, scaledLimit, window, n, ttl)
+		if err == nil {
+			secRes.Limit = scaledLimit
 		}
+		return secRes, err
 	}
 	return fs.secondary.AllowFixedWindow(ctx, key, limit, window, n, ttl)
 }
@@ -306,16 +309,14 @@ func (fs *FallbackStore) AllowSlidingWindowCounter(ctx context.Context, key stri
 	if handled {
 		return res, fallbackErr
 	}
-	if fs.primary != nil {
-		fs.handleFallback(key, fallbackErr)
-		if fs.scaleFactor < 1.0 {
-			scaledLimit := fs.scaleInt64(limit)
-			secRes, err := fs.secondary.AllowSlidingWindowCounter(ctx, key, scaledLimit, window, n, ttl)
-			if err == nil {
-				secRes.Limit = scaledLimit
-			}
-			return secRes, err
+	fs.handleFallback(key, fallbackErr)
+	if fs.scaleFactor < 1.0 {
+		scaledLimit := fs.scaleInt64(limit)
+		secRes, err := fs.secondary.AllowSlidingWindowCounter(ctx, key, scaledLimit, window, n, ttl)
+		if err == nil {
+			secRes.Limit = scaledLimit
 		}
+		return secRes, err
 	}
 	return fs.secondary.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
 }
@@ -330,32 +331,23 @@ func (fs *FallbackStore) AllowSlidingWindowLog(ctx context.Context, key string, 
 	if handled {
 		return res, fallbackErr
 	}
-	if fs.primary != nil {
-		fs.handleFallback(key, fallbackErr)
-		if fs.scaleFactor < 1.0 {
-			scaledLimit := fs.scaleInt64(limit)
-			secRes, err := fs.secondary.AllowSlidingWindowLog(ctx, key, scaledLimit, window, n, ttl)
-			if err == nil {
-				secRes.Limit = scaledLimit
-			}
-			return secRes, err
+	fs.handleFallback(key, fallbackErr)
+	if fs.scaleFactor < 1.0 {
+		scaledLimit := fs.scaleInt64(limit)
+		secRes, err := fs.secondary.AllowSlidingWindowLog(ctx, key, scaledLimit, window, n, ttl)
+		if err == nil {
+			secRes.Limit = scaledLimit
 		}
+		return secRes, err
 	}
 	return fs.secondary.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
 }
 
-// Close closes both primary and secondary stores if applicable.
+// Close closes both the primary and secondary stores.
 func (fs *FallbackStore) Close() error {
-	var firstErr error
-	if fs.primary != nil {
-		if err := fs.primary.Close(); err != nil {
-			firstErr = err
-		}
-	}
-	if fs.secondary != nil {
-		if err := fs.secondary.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	firstErr := fs.primary.Close()
+	if err := fs.secondary.Close(); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return firstErr
 }
