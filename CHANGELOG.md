@@ -5,7 +5,7 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-26
 
 Safer defaults: settings that silently left an application without limits now fail loudly or keep limiting.
 Simpler core API: one way to call a limiter, and stores, hooks and policy resolvers that can gain features without breaking again.
@@ -19,6 +19,7 @@ These compile without changes but behave differently:
 - **IPv6 clients:** `KeyByIP`, `KeyByTrustedHops`, `NewTrustedIPExtractor`, the middleware defaults and Fiber's IP extractors group IPv6 clients by `/64`, so their keys change and their quotas start fresh. For exact addresses, use `KeyByExactIP`, or `IPv6PrefixBits: 128` behind a proxy.
 - **Store failures:** with `FailClosed`, blocked requests get a 503 instead of a 500. Update alerts or clients that look for the 500.
 - **Nil limiters:** creating middleware with a nil `Limiter` panics. Check the error from `rateshield.New`.
+- **Proxy settings:** `NewTrustedIPExtractor` returns an error for empty, conflicting or invalid settings that it used to accept. Check it at startup.
 
 These need code changes:
 
@@ -30,6 +31,8 @@ These need code changes:
 | `HookFuncs{OnFallbackFunc: f}` | `store.FallbackConfig{OnFallback: f}` |
 | `func(key string) (Policy, bool)` as a `PolicyResolver` | `func(ctx context.Context, key string) (Policy, bool)` |
 | `FallbackConfig` callbacks `func(err error)` and `func(key string, err error)` | the same with `ctx context.Context` first |
+| `fb := store.NewFallback(cfg)` | `fb, err := store.NewFallback(cfg)` |
+| `rateshield.WithFailStrategy(…)`, `rateshield.WithKeyExtractor(…)` | `FailStrategy` and `KeyExtractor` on the middleware config |
 | `s.AllowFixedWindow(ctx, key, limit, window, n, ttl)` | `s.AllowFixedWindow(ctx, store.WindowRequest{Key: key, Limit: limit, Window: window, Cost: n, TTL: ttl})` |
 | `s.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)` | `s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: key, Rate: rate, Capacity: capacity, Cost: n, TTL: ttl})` |
 | `ErrorHandler: func(w, r, result *rateshield.Result)` in a middleware config | `DeniedHandler: func(w, r, result rateshield.Result)`, likewise for Gin, Echo and Fiber |
