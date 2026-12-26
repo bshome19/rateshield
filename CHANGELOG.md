@@ -5,11 +5,17 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.1] - 2026-12-26
+
+Documentation and examples only: the library behaves exactly as in v0.6.0. If you use Fiber behind a proxy, read the first item under Fixed.
 
 ### Added
 - Runnable examples on pkg.go.dev for basic use, middleware, limits per customer, Redis and failover, and a README for each sub-module.
 - The `examples/distributed` demo now shows Redis failover between two servers, with a Docker Compose file. It reads `REDIS_ADDR` instead of `REDIS_URL`.
+- A security policy for reporting vulnerabilities privately, and a contributing guide.
+
+### Changed
+- The README is rewritten for new users, with a comparison of similar libraries and a guide to running behind a proxy. Speed and accuracy claims that had no source are replaced with measured benchmarks.
 
 ### Fixed
 - **Security (docs):** the advice for Fiber behind a proxy was incomplete. With `ProxyHeader` set to `X-Forwarded-For`, clients can still get around limits by sending that header themselves, even with `EnableTrustedProxyCheck` and `TrustedProxies`, if the proxy appends to it. Use a header your proxy always overwrites, such as `X-Real-IP`. The `KeyExtractor` comment in `middleware/fiber` is corrected too.
