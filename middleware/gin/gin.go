@@ -53,7 +53,7 @@ func Gin(cfg GinConfig) gingonic.HandlerFunc {
 			key = rateshield.KeyByIP(c.Request)
 		}
 
-		result, err := middleware.AllowRequest(c.Request.Context(), cfg.Limiter, key)
+		result, err := cfg.Limiter.Allow(c.Request.Context(), key)
 		if err != nil {
 			if cfg.FailStrategy == rateshield.FailClosed {
 				c.AbortWithStatusJSON(http.StatusInternalServerError, gingonic.H{"error": "rate limit store error"})

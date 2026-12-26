@@ -21,8 +21,8 @@ var ErrCircuitOpen = errors.New("circuit breaker open")
 type FallbackStore struct {
 	primary        Store
 	secondary      Store
-	onPrimaryError func(err error)
-	onFallback     func(key string, err error)
+	onPrimaryError func(ctx context.Context, err error)
+	onFallback     func(ctx context.Context, key string, err error)
 	ignoreError    func(err error) bool
 	scaleFactor    float64
 	breaker        *circuit.Breaker
@@ -37,11 +37,11 @@ type FallbackConfig struct {
 	Secondary Store
 
 	// OnPrimaryError is invoked when the primary store returns a non-ignored error.
-	OnPrimaryError func(err error)
+	OnPrimaryError func(ctx context.Context, err error)
 
 	// OnFallback is invoked whenever a request is served by the secondary store
 	// (either due to a primary error or an open circuit breaker).
-	OnFallback func(key string, err error)
+	OnFallback func(ctx context.Context, key string, err error)
 
 	// IgnoreError optionally classifies errors that must NOT trip the circuit breaker
 	// or divert traffic to the secondary store. context.Canceled is always ignored.
@@ -158,15 +158,15 @@ func (fs *FallbackStore) shouldIgnoreError(err error) bool {
 	return fs.ignoreError != nil && fs.ignoreError(err)
 }
 
-func (fs *FallbackStore) handlePrimaryError(err error) {
+func (fs *FallbackStore) handlePrimaryError(ctx context.Context, err error) {
 	if err != nil && fs.onPrimaryError != nil {
-		fs.onPrimaryError(err)
+		fs.onPrimaryError(ctx, err)
 	}
 }
 
-func (fs *FallbackStore) handleFallback(key string, err error) {
+func (fs *FallbackStore) handleFallback(ctx context.Context, key string, err error) {
 	if fs.onFallback != nil {
-		fs.onFallback(key, err)
+		fs.onFallback(ctx, key, err)
 	}
 }
 
@@ -195,7 +195,7 @@ func (fs *FallbackStore) scaleFloat(v float64) float64 {
 // allowPrimary calls fn with generation-scoped, panic-safe half-open probe release.
 // It returns (res, handled, err): if handled is true, the caller should return (res, err) directly;
 // otherwise the caller should fall back to the secondary store with err.
-func (fs *FallbackStore) allowPrimary(fn func() (EvalResult, error)) (EvalResult, bool, error) {
+func (fs *FallbackStore) allowPrimary(ctx context.Context, fn func() (EvalResult, error)) (EvalResult, bool, error) {
 	allowed, gen := fs.breaker.AllowWithGeneration()
 	if !allowed {
 		return EvalResult{}, false, ErrCircuitOpen
@@ -220,7 +220,7 @@ func (fs *FallbackStore) allowPrimary(fn func() (EvalResult, error)) (EvalResult
 	}
 	settled = true
 	fs.breaker.ReportFailureGen(gen)
-	fs.handlePrimaryError(err)
+	fs.handlePrimaryError(ctx, err)
 	return EvalResult{}, false, err
 }
 
@@ -229,7 +229,7 @@ func (fs *FallbackStore) Reset(ctx context.Context, key string) error {
 		return err
 	}
 	var firstErr error
-	_, handled, err := fs.allowPrimary(func() (EvalResult, error) {
+	_, handled, err := fs.allowPrimary(ctx, func() (EvalResult, error) {
 		return EvalResult{}, fs.primary.Reset(ctx, key)
 	})
 	if handled && err != nil {
@@ -237,7 +237,7 @@ func (fs *FallbackStore) Reset(ctx context.Context, key string) error {
 		return err
 	}
 	if !handled {
-		fs.handleFallback(key, err)
+		fs.handleFallback(ctx, key, err)
 		if !errors.Is(err, ErrCircuitOpen) {
 			firstErr = err
 		}
@@ -250,97 +250,75 @@ func (fs *FallbackStore) Reset(ctx context.Context, key string) error {
 	return firstErr
 }
 
-func (fs *FallbackStore) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (EvalResult, error) {
+// AllowTokenBucket evaluates req on the primary store, or on the secondary while the primary is failing.
+func (fs *FallbackStore) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return EvalResult{}, err
 	}
-	res, handled, fallbackErr := fs.allowPrimary(func() (EvalResult, error) {
-		return fs.primary.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
+	if req.Cost < 1 {
+		return EvalResult{}, ErrInvalidCost // a caller mistake must not trip the breaker
+	}
+	res, handled, fallbackErr := fs.allowPrimary(ctx, func() (EvalResult, error) {
+		return fs.primary.AllowTokenBucket(ctx, req)
 	})
 	if handled {
 		return res, fallbackErr
 	}
-	fs.handleFallback(key, fallbackErr)
-	if fs.scaleFactor < 1.0 {
-		scaledCap := fs.scaleInt64(capacity)
-		scaledRate := fs.scaleFloat(rate)
-		if isValidPositiveRate(scaledRate) {
-			// Capacity is floored at 1, so the scaled bucket may refill more slowly than the original.
-			ttl = refill.TTL(ttl, scaledRate, scaledCap)
-		}
-		secRes, err := fs.secondary.AllowTokenBucket(ctx, key, scaledRate, scaledCap, n, ttl)
-		if err == nil {
-			secRes.Limit = scaledCap
-		}
-		return secRes, err
+	fs.handleFallback(ctx, req.Key, fallbackErr)
+	if fs.scaleFactor >= 1.0 {
+		return fs.secondary.AllowTokenBucket(ctx, req)
 	}
-	return fs.secondary.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
+	req.Capacity = fs.scaleInt64(req.Capacity)
+	req.Rate = fs.scaleFloat(req.Rate)
+	if isValidPositiveRate(req.Rate) {
+		// Capacity is floored at 1, so the scaled bucket may refill more slowly than the original.
+		req.TTL = refill.TTL(req.TTL, req.Rate, req.Capacity)
+	}
+	secRes, err := fs.secondary.AllowTokenBucket(ctx, req)
+	if err == nil {
+		secRes.Limit = req.Capacity
+	}
+	return secRes, err
 }
 
-func (fs *FallbackStore) AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
-	if err := ctx.Err(); err != nil {
-		return EvalResult{}, err
-	}
-	res, handled, fallbackErr := fs.allowPrimary(func() (EvalResult, error) {
-		return fs.primary.AllowFixedWindow(ctx, key, limit, window, n, ttl)
-	})
-	if handled {
-		return res, fallbackErr
-	}
-	fs.handleFallback(key, fallbackErr)
-	if fs.scaleFactor < 1.0 {
-		scaledLimit := fs.scaleInt64(limit)
-		secRes, err := fs.secondary.AllowFixedWindow(ctx, key, scaledLimit, window, n, ttl)
-		if err == nil {
-			secRes.Limit = scaledLimit
-		}
-		return secRes, err
-	}
-	return fs.secondary.AllowFixedWindow(ctx, key, limit, window, n, ttl)
+// AllowFixedWindow evaluates req on the primary store, or on the secondary while the primary is failing.
+func (fs *FallbackStore) AllowFixedWindow(ctx context.Context, req WindowRequest) (EvalResult, error) {
+	return fs.allowWindow(ctx, req, Store.AllowFixedWindow)
 }
 
-func (fs *FallbackStore) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
-	if err := ctx.Err(); err != nil {
-		return EvalResult{}, err
-	}
-	res, handled, fallbackErr := fs.allowPrimary(func() (EvalResult, error) {
-		return fs.primary.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
-	})
-	if handled {
-		return res, fallbackErr
-	}
-	fs.handleFallback(key, fallbackErr)
-	if fs.scaleFactor < 1.0 {
-		scaledLimit := fs.scaleInt64(limit)
-		secRes, err := fs.secondary.AllowSlidingWindowCounter(ctx, key, scaledLimit, window, n, ttl)
-		if err == nil {
-			secRes.Limit = scaledLimit
-		}
-		return secRes, err
-	}
-	return fs.secondary.AllowSlidingWindowCounter(ctx, key, limit, window, n, ttl)
+// AllowSlidingWindowCounter evaluates req on the primary store, or on the secondary while the primary is failing.
+func (fs *FallbackStore) AllowSlidingWindowCounter(ctx context.Context, req WindowRequest) (EvalResult, error) {
+	return fs.allowWindow(ctx, req, Store.AllowSlidingWindowCounter)
 }
 
-func (fs *FallbackStore) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+// AllowSlidingWindowLog evaluates req on the primary store, or on the secondary while the primary is failing.
+func (fs *FallbackStore) AllowSlidingWindowLog(ctx context.Context, req WindowRequest) (EvalResult, error) {
+	return fs.allowWindow(ctx, req, Store.AllowSlidingWindowLog)
+}
+
+func (fs *FallbackStore) allowWindow(ctx context.Context, req WindowRequest, allow func(Store, context.Context, WindowRequest) (EvalResult, error)) (EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return EvalResult{}, err
 	}
-	res, handled, fallbackErr := fs.allowPrimary(func() (EvalResult, error) {
-		return fs.primary.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
+	if req.Cost < 1 {
+		return EvalResult{}, ErrInvalidCost
+	}
+	res, handled, fallbackErr := fs.allowPrimary(ctx, func() (EvalResult, error) {
+		return allow(fs.primary, ctx, req)
 	})
 	if handled {
 		return res, fallbackErr
 	}
-	fs.handleFallback(key, fallbackErr)
-	if fs.scaleFactor < 1.0 {
-		scaledLimit := fs.scaleInt64(limit)
-		secRes, err := fs.secondary.AllowSlidingWindowLog(ctx, key, scaledLimit, window, n, ttl)
-		if err == nil {
-			secRes.Limit = scaledLimit
-		}
-		return secRes, err
+	fs.handleFallback(ctx, req.Key, fallbackErr)
+	if fs.scaleFactor >= 1.0 {
+		return allow(fs.secondary, ctx, req)
 	}
-	return fs.secondary.AllowSlidingWindowLog(ctx, key, limit, window, n, ttl)
+	req.Limit = fs.scaleInt64(req.Limit)
+	secRes, err := allow(fs.secondary, ctx, req)
+	if err == nil {
+		secRes.Limit = req.Limit
+	}
+	return secRes, err
 }
 
 // Close closes both the primary and secondary stores.

@@ -18,7 +18,7 @@ A high-performance, distributed, zero-allocation rate limiting library for Go.
 - 🛡️ **Multi-Tier Resilient Failover** — Circuit-breaker-backed fallback from Primary (e.g. Redis) to Secondary (e.g. In-Memory) with `FallbackScaleFactor` to prevent limit amplification and client-cancellation safety (`context.Canceled` never trips the breaker).
 - 🎯 **Multiple Rate Limiting Algorithms** — Token Bucket, Sliding Window Counter, Fixed Window Counter, and Sliding Window Log, with weighted cost (`AllowN`) and dynamic per-key/per-tenant quotas (`PolicyResolver`).
 - 🔌 **First-Class HTTP Middleware** — Adapters for `net/http`, **Gin**, **Fiber**, **Echo**, and **Chi**.
-- 📊 **Observability Hooks & IETF Headers** — Zero-overhead `Hooks` interface (`OnAllow`, `OnDeny`, `OnError`, `OnFallback`) plus legacy `X-RateLimit-*` and modern IETF `RateLimit-*` headers.
+- 📊 **Observability Hooks & IETF Headers** — Optional `Hooks` callbacks (`OnAllow`, `OnDeny`, `OnError`) that receive the request context, `FallbackConfig` callbacks for failover, plus legacy `X-RateLimit-*` and modern IETF `RateLimit-*` headers.
 
 ---
 
@@ -26,7 +26,7 @@ A high-performance, distributed, zero-allocation rate limiting library for Go.
 
 Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -bench=. -benchmem ./algorithms`):
 
-### Zero-Allocation High-Throughput Engine (`AllowFast` / `AllowNFast`)
+### Zero-Allocation High-Throughput Engine (`Allow` / `AllowN`)
 | Benchmark | Execution Speed | Memory (B/op) | Allocations | Complexity |
 | :--- | :---: | :---: | :---: | :---: |
 | **Token Bucket (Multi-Key Sharded)** | **~36 ns/op** | **0 B/op** | **0 allocs/op** | $O(1)$ |
@@ -34,13 +34,6 @@ Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -bench=. -benchmem 
 | **Fixed Window (Single-Key)** | **~320 ns/op** | **0 B/op** | **0 allocs/op** | $O(1)$ |
 | **Sliding Window Counter (Single-Key)** | **~360 ns/op** | **0 B/op** | **0 allocs/op** | $O(1)$ |
 | **Sliding Window Log (Single-Key)** | **~1,986 ns/op** | **64 B/op** | **1 alloc/op** | $O(\log N)$ |
-
-### Standard Pointer API (`Allow` / `AllowN`)
-| Benchmark | Execution Speed | Memory (B/op) | Allocations | Complexity |
-| :--- | :---: | :---: | :---: | :---: |
-| **Token Bucket** | **~574 ns/op** | **64 B/op** | **1 alloc/op** | $O(1)$ |
-| **Fixed Window** | **~339 ns/op** | **64 B/op** | **1 alloc/op** | $O(1)$ |
-| **Sliding Window Counter** | **~420 ns/op** | **64 B/op** | **1 alloc/op** | $O(1)$ |
 
 > **Note:** Intel table numbers vary by ±20% across runs depending on system load and thermal conditions. Multi-key sharded benchmarks show best-case throughput where requests distribute across independent lock domains. Do not compare numbers directly across different CPUs/architectures — run `benchstat` on identical hardware.
 
@@ -216,18 +209,13 @@ secondaryMem := store.NewMemoryWithConfig(store.MemoryConfig{
 	MaxEntries: 100_000, // bounded memory to protect against key-cardinality DoS
 })
 
-hooks := rateshield.HookFuncs{
-	OnAllowFunc:    func(key string, res rateshield.Result) {},
-	OnDenyFunc:     func(key string, res rateshield.Result) {},
-	OnErrorFunc:    func(key string, err error) { log.Printf("store error for %s: %v", key, err) },
-	OnFallbackFunc: func(key string, err error) { log.Printf("fallback for %s: %v", key, err) },
-}
-
 resilientStore, err := store.NewFallback(store.FallbackConfig{
 	Primary:             primaryRedis,
 	Secondary:           secondaryMem,
 	FallbackScaleFactor: 0.25, // e.g., 4 API replicas
-	OnFallback:          hooks.OnFallback,
+	OnFallback: func(ctx context.Context, key string, err error) {
+		slog.WarnContext(ctx, "rate limiter using fallback store", "error", err)
+	},
 })
 if err != nil {
 	log.Fatal(err)
@@ -237,7 +225,15 @@ defer resilientStore.Close() // also closes Primary and Secondary
 limiter, _ := rateshield.New(
 	rateshield.WithAlgorithm(rateshield.TokenBucketAlgorithm),
 	rateshield.WithStore(resilientStore),
-	rateshield.WithHooks(hooks),
+	// Every hook is optional and receives the request's context.
+	rateshield.WithHooks(rateshield.Hooks{
+		OnDeny: func(ctx context.Context, key string, res rateshield.Result) {
+			slog.InfoContext(ctx, "rate limited", "retry_after", res.RetryAfter)
+		},
+		OnError: func(ctx context.Context, key string, err error) {
+			slog.ErrorContext(ctx, "rate limiter error", "error", err)
+		},
+	}),
 )
 ```
 
@@ -250,7 +246,7 @@ limiter, _ := rateshield.New(
 	rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
 	rateshield.WithLimit(100), // default (free tier)
 	rateshield.WithWindow(time.Minute),
-	rateshield.WithPolicyResolver(func(key string) (rateshield.Policy, bool) {
+	rateshield.WithPolicyResolver(func(ctx context.Context, key string) (rateshield.Policy, bool) {
 		if strings.HasPrefix(key, "pro:") {
 			return rateshield.Policy{Limit: 5000, Window: time.Minute}, true
 		}

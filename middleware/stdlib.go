@@ -32,7 +32,7 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 				key = rateshield.KeyByIP(r)
 			}
 
-			result, err := AllowRequest(r.Context(), cfg.Limiter, key)
+			result, err := cfg.Limiter.Allow(r.Context(), key)
 			if err != nil {
 				if cfg.FailStrategy == rateshield.FailClosed {
 					http.Error(w, "rate limit store error", http.StatusInternalServerError)

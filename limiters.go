@@ -54,32 +54,33 @@ type Policy struct {
 	TTL time.Duration
 }
 
-// PolicyResolver dynamically resolves rate-limit parameters for a given key.
+// PolicyResolver dynamically resolves rate-limit parameters for a given key. It runs on every request
+// with that request's context, so slow lookups should be cached.
 // Returning ok=false falls back to the limiter's statically configured parameters.
 // An unusable policy (e.g., a zero Limit) also falls back to them, and is reported to Hooks.OnError
 // as ErrInvalidConfig. To block a key entirely, reject the request before calling the limiter.
 // Note: changing Window mid-flight for the same key shifts bucket numbering (windowNum)
 // for Fixed Window and Sliding Window Counter algorithms.
-type PolicyResolver func(key string) (policy Policy, ok bool)
+type PolicyResolver func(ctx context.Context, key string) (policy Policy, ok bool)
 
-func reportInvalidPolicy(h Hooks, key string, p Policy) {
-	if h != nil {
-		h.OnError(key, fmt.Errorf("%w: policy resolver returned an unusable policy %+v; using the limiter's own limits", ErrInvalidConfig, p))
+func (h *Hooks) invalidPolicy(ctx context.Context, key string, p Policy) {
+	if h.OnError != nil {
+		h.OnError(ctx, key, fmt.Errorf("%w: policy resolver returned an unusable policy %+v; using the limiter's own limits", ErrInvalidConfig, p))
 	}
 }
 
 // resolveWindowPolicy returns the parameters to enforce for key: those from the resolver if it
 // provides a usable policy, otherwise the limiter's own.
-func resolveWindowPolicy(resolver PolicyResolver, h Hooks, key string, limit int64, window, ttl time.Duration) (int64, time.Duration, time.Duration) {
+func resolveWindowPolicy(ctx context.Context, resolver PolicyResolver, h *Hooks, key string, limit int64, window, ttl time.Duration) (int64, time.Duration, time.Duration) {
 	if resolver == nil {
 		return limit, window, ttl
 	}
-	p, ok := resolver(key)
+	p, ok := resolver(ctx, key)
 	if !ok {
 		return limit, window, ttl
 	}
 	if p.Limit <= 0 || p.Window <= 0 || p.TTL < 0 {
-		reportInvalidPolicy(h, key, p)
+		h.invalidPolicy(ctx, key, p)
 		return limit, window, ttl
 	}
 	if p.TTL > 0 {
@@ -170,26 +171,12 @@ func NewTokenBucket(cfg TokenBucketConfig) (*TokenBucket, error) {
 }
 
 // Allow checks if a single request is allowed.
-func (tb *TokenBucket) Allow(ctx context.Context, key string) (*Result, error) {
+func (tb *TokenBucket) Allow(ctx context.Context, key string) (Result, error) {
 	return tb.AllowN(ctx, key, 1)
 }
 
 // AllowN checks if n requests are allowed atomically.
-func (tb *TokenBucket) AllowN(ctx context.Context, key string, n int64) (*Result, error) {
-	res, err := tb.AllowNFast(ctx, key, n)
-	if err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-// AllowFast checks if a single request is allowed without heap allocations.
-func (tb *TokenBucket) AllowFast(ctx context.Context, key string) (Result, error) {
-	return tb.AllowNFast(ctx, key, 1)
-}
-
-// AllowNFast checks if n requests are allowed without heap allocations.
-func (tb *TokenBucket) AllowNFast(ctx context.Context, key string, n int64) (Result, error) {
+func (tb *TokenBucket) AllowN(ctx context.Context, key string, n int64) (Result, error) {
 	if err := validateAllowArgs(key, n); err != nil {
 		return Result{}, err
 	}
@@ -198,9 +185,9 @@ func (tb *TokenBucket) AllowNFast(ctx context.Context, key string, n int64) (Res
 	capacity := tb.capacity
 	ttl := tb.ttl
 	if tb.policyResolver != nil {
-		if p, ok := tb.policyResolver(key); ok {
+		if p, ok := tb.policyResolver(ctx, key); ok {
 			if !isValidRate(p.Rate) || p.Capacity <= 0 || p.TTL < 0 {
-				reportInvalidPolicy(tb.hooks, key, p)
+				tb.hooks.invalidPolicy(ctx, key, p)
 			} else {
 				rate = p.Rate
 				capacity = p.Capacity
@@ -213,33 +200,10 @@ func (tb *TokenBucket) AllowNFast(ctx context.Context, key string, n int64) (Res
 
 	ttl = refill.TTL(ttl, rate, capacity)
 
-	evalRes, err := tb.store.AllowTokenBucket(ctx, tb.keyPrefix+key, rate, capacity, n, ttl)
-	if err != nil {
-		if tb.hooks != nil {
-			tb.hooks.OnError(key, err)
-		}
-		return Result{}, err
-	}
-
-	effectiveLimit := capacity
-	if evalRes.Limit > 0 {
-		effectiveLimit = evalRes.Limit
-	}
-	res := Result{
-		Allowed:    evalRes.Allowed,
-		Limit:      effectiveLimit,
-		Remaining:  evalRes.Remaining,
-		ResetAt:    evalRes.ResetAt,
-		RetryAfter: evalRes.RetryAfter,
-	}
-	if tb.hooks != nil {
-		if res.Allowed {
-			tb.hooks.OnAllow(key, res)
-		} else {
-			tb.hooks.OnDeny(key, res)
-		}
-	}
-	return res, nil
+	eval, err := tb.store.AllowTokenBucket(ctx, store.TokenBucketRequest{
+		Key: tb.keyPrefix + key, Rate: rate, Capacity: capacity, Cost: n, TTL: ttl,
+	})
+	return tb.hooks.finish(ctx, key, capacity, eval, err)
 }
 
 // Reset resets the rate limit for a key.
@@ -328,59 +292,22 @@ func NewFixedWindow(cfg FixedWindowConfig) (*FixedWindow, error) {
 }
 
 // Allow checks if a single request is allowed.
-func (fw *FixedWindow) Allow(ctx context.Context, key string) (*Result, error) {
+func (fw *FixedWindow) Allow(ctx context.Context, key string) (Result, error) {
 	return fw.AllowN(ctx, key, 1)
 }
 
 // AllowN checks if n requests are allowed atomically.
-func (fw *FixedWindow) AllowN(ctx context.Context, key string, n int64) (*Result, error) {
-	res, err := fw.AllowNFast(ctx, key, n)
-	if err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-// AllowFast checks if a single request is allowed without heap allocations.
-func (fw *FixedWindow) AllowFast(ctx context.Context, key string) (Result, error) {
-	return fw.AllowNFast(ctx, key, 1)
-}
-
-// AllowNFast checks if n requests are allowed without heap allocations.
-func (fw *FixedWindow) AllowNFast(ctx context.Context, key string, n int64) (Result, error) {
+func (fw *FixedWindow) AllowN(ctx context.Context, key string, n int64) (Result, error) {
 	if err := validateAllowArgs(key, n); err != nil {
 		return Result{}, err
 	}
 
-	limit, window, ttl := resolveWindowPolicy(fw.policyResolver, fw.hooks, key, fw.limit, fw.window, fw.ttl)
+	limit, window, ttl := resolveWindowPolicy(ctx, fw.policyResolver, &fw.hooks, key, fw.limit, fw.window, fw.ttl)
 
-	evalRes, err := fw.store.AllowFixedWindow(ctx, fw.keyPrefix+key, limit, window, n, ttl)
-	if err != nil {
-		if fw.hooks != nil {
-			fw.hooks.OnError(key, err)
-		}
-		return Result{}, err
-	}
-
-	effectiveLimit := limit
-	if evalRes.Limit > 0 {
-		effectiveLimit = evalRes.Limit
-	}
-	res := Result{
-		Allowed:    evalRes.Allowed,
-		Limit:      effectiveLimit,
-		Remaining:  evalRes.Remaining,
-		ResetAt:    evalRes.ResetAt,
-		RetryAfter: evalRes.RetryAfter,
-	}
-	if fw.hooks != nil {
-		if res.Allowed {
-			fw.hooks.OnAllow(key, res)
-		} else {
-			fw.hooks.OnDeny(key, res)
-		}
-	}
-	return res, nil
+	eval, err := fw.store.AllowFixedWindow(ctx, store.WindowRequest{
+		Key: fw.keyPrefix + key, Limit: limit, Window: window, Cost: n, TTL: ttl,
+	})
+	return fw.hooks.finish(ctx, key, limit, eval, err)
 }
 
 // Reset resets the rate limit for a key.
@@ -469,59 +396,22 @@ func NewSlidingWindowCounter(cfg SlidingWindowCounterConfig) (*SlidingWindowCoun
 }
 
 // Allow checks if a single request is allowed.
-func (swc *SlidingWindowCounter) Allow(ctx context.Context, key string) (*Result, error) {
+func (swc *SlidingWindowCounter) Allow(ctx context.Context, key string) (Result, error) {
 	return swc.AllowN(ctx, key, 1)
 }
 
 // AllowN checks if n requests are allowed atomically.
-func (swc *SlidingWindowCounter) AllowN(ctx context.Context, key string, n int64) (*Result, error) {
-	res, err := swc.AllowNFast(ctx, key, n)
-	if err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-// AllowFast checks if a single request is allowed without heap allocations.
-func (swc *SlidingWindowCounter) AllowFast(ctx context.Context, key string) (Result, error) {
-	return swc.AllowNFast(ctx, key, 1)
-}
-
-// AllowNFast checks if n requests are allowed without heap allocations.
-func (swc *SlidingWindowCounter) AllowNFast(ctx context.Context, key string, n int64) (Result, error) {
+func (swc *SlidingWindowCounter) AllowN(ctx context.Context, key string, n int64) (Result, error) {
 	if err := validateAllowArgs(key, n); err != nil {
 		return Result{}, err
 	}
 
-	limit, window, ttl := resolveWindowPolicy(swc.policyResolver, swc.hooks, key, swc.limit, swc.window, swc.ttl)
+	limit, window, ttl := resolveWindowPolicy(ctx, swc.policyResolver, &swc.hooks, key, swc.limit, swc.window, swc.ttl)
 
-	evalRes, err := swc.store.AllowSlidingWindowCounter(ctx, swc.keyPrefix+key, limit, window, n, ttl)
-	if err != nil {
-		if swc.hooks != nil {
-			swc.hooks.OnError(key, err)
-		}
-		return Result{}, err
-	}
-
-	effectiveLimit := limit
-	if evalRes.Limit > 0 {
-		effectiveLimit = evalRes.Limit
-	}
-	res := Result{
-		Allowed:    evalRes.Allowed,
-		Limit:      effectiveLimit,
-		Remaining:  evalRes.Remaining,
-		ResetAt:    evalRes.ResetAt,
-		RetryAfter: evalRes.RetryAfter,
-	}
-	if swc.hooks != nil {
-		if res.Allowed {
-			swc.hooks.OnAllow(key, res)
-		} else {
-			swc.hooks.OnDeny(key, res)
-		}
-	}
-	return res, nil
+	eval, err := swc.store.AllowSlidingWindowCounter(ctx, store.WindowRequest{
+		Key: swc.keyPrefix + key, Limit: limit, Window: window, Cost: n, TTL: ttl,
+	})
+	return swc.hooks.finish(ctx, key, limit, eval, err)
 }
 
 // Reset resets the rate limit for a key.
@@ -610,59 +500,22 @@ func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
 }
 
 // Allow checks if a single request is allowed.
-func (sw *SlidingWindow) Allow(ctx context.Context, key string) (*Result, error) {
+func (sw *SlidingWindow) Allow(ctx context.Context, key string) (Result, error) {
 	return sw.AllowN(ctx, key, 1)
 }
 
 // AllowN checks if n requests are allowed atomically.
-func (sw *SlidingWindow) AllowN(ctx context.Context, key string, n int64) (*Result, error) {
-	res, err := sw.AllowNFast(ctx, key, n)
-	if err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-// AllowFast checks if a single request is allowed without heap allocations.
-func (sw *SlidingWindow) AllowFast(ctx context.Context, key string) (Result, error) {
-	return sw.AllowNFast(ctx, key, 1)
-}
-
-// AllowNFast checks if n requests are allowed without heap allocations.
-func (sw *SlidingWindow) AllowNFast(ctx context.Context, key string, n int64) (Result, error) {
+func (sw *SlidingWindow) AllowN(ctx context.Context, key string, n int64) (Result, error) {
 	if err := validateAllowArgs(key, n); err != nil {
 		return Result{}, err
 	}
 
-	limit, window, ttl := resolveWindowPolicy(sw.policyResolver, sw.hooks, key, sw.limit, sw.window, sw.ttl)
+	limit, window, ttl := resolveWindowPolicy(ctx, sw.policyResolver, &sw.hooks, key, sw.limit, sw.window, sw.ttl)
 
-	evalRes, err := sw.store.AllowSlidingWindowLog(ctx, sw.keyPrefix+key, limit, window, n, ttl)
-	if err != nil {
-		if sw.hooks != nil {
-			sw.hooks.OnError(key, err)
-		}
-		return Result{}, err
-	}
-
-	effectiveLimit := limit
-	if evalRes.Limit > 0 {
-		effectiveLimit = evalRes.Limit
-	}
-	res := Result{
-		Allowed:    evalRes.Allowed,
-		Limit:      effectiveLimit,
-		Remaining:  evalRes.Remaining,
-		ResetAt:    evalRes.ResetAt,
-		RetryAfter: evalRes.RetryAfter,
-	}
-	if sw.hooks != nil {
-		if res.Allowed {
-			sw.hooks.OnAllow(key, res)
-		} else {
-			sw.hooks.OnDeny(key, res)
-		}
-	}
-	return res, nil
+	eval, err := sw.store.AllowSlidingWindowLog(ctx, store.WindowRequest{
+		Key: sw.keyPrefix + key, Limit: limit, Window: window, Cost: n, TTL: ttl,
+	})
+	return sw.hooks.finish(ctx, key, limit, eval, err)
 }
 
 // Reset resets the rate limit for a key.

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"hash/maphash"
 	"math"
 	"sort"
@@ -59,8 +58,7 @@ type Memory struct {
 type entryKind uint8
 
 const (
-	kindState entryKind = iota // Get, Set and Increment
-	kindTokenBucket
+	kindTokenBucket entryKind = iota
 	kindFixedWindow
 	kindSlidingCounter
 	kindSlidingLog
@@ -167,97 +165,6 @@ func (m *Memory) getShard(key string) *shard {
 	return m.shards[idx]
 }
 
-// Get retrieves the state for a key.
-func (m *Memory) Get(ctx context.Context, key string) (*State, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	s := m.getShard(key)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ek := entryKey{key, kindState}
-
-	if e, ok := s.data[ek]; ok {
-		if time.Now().Before(e.expiresAt) {
-			reqsCopy := make([]time.Time, len(e.requests))
-			copy(reqsCopy, e.requests)
-
-			return &State{
-				Tokens:      e.tokens,
-				LastUpdate:  e.lastUpd,
-				Count:       e.count,
-				WindowStart: time.Unix(0, 0),
-				Requests:    reqsCopy,
-			}, nil
-		}
-	}
-
-	return &State{
-		Tokens:   0,
-		Requests: make([]time.Time, 0),
-	}, nil
-}
-
-// Set saves the state for a key with a TTL.
-func (m *Memory) Set(ctx context.Context, key string, state *State, ttl time.Duration) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if state == nil {
-		return errors.New("rate limit state must not be nil")
-	}
-	s := m.getShard(key)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ek := entryKey{key, kindState}
-
-	reqsCopy := make([]time.Time, len(state.Requests))
-	copy(reqsCopy, state.Requests)
-
-	now := time.Now()
-	if _, exists := s.data[ek]; !exists {
-		m.ensureCapacityLocked(s, now)
-	}
-
-	s.data[ek] = &memEntry{
-		tokens:    state.Tokens,
-		lastUpd:   state.LastUpdate,
-		count:     state.Count,
-		requests:  reqsCopy,
-		expiresAt: now.Add(ttl),
-	}
-
-	return nil
-}
-
-// Increment atomically increments the count for a key.
-func (m *Memory) Increment(ctx context.Context, key string, ttl time.Duration) (int64, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	s := m.getShard(key)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ek := entryKey{key, kindState}
-
-	now := time.Now()
-
-	if e, ok := s.data[ek]; ok && now.Before(e.expiresAt) {
-		e.count++
-		e.lastUpd = now
-		return e.count, nil
-	}
-
-	m.ensureCapacityLocked(s, now)
-	s.data[ek] = &memEntry{
-		count:     1,
-		lastUpd:   now,
-		expiresAt: now.Add(ttl),
-	}
-
-	return 1, nil
-}
-
 // Reset removes the state for a key.
 func (m *Memory) Reset(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
@@ -283,10 +190,15 @@ func (m *Memory) Close() error {
 	return nil
 }
 
-func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (EvalResult, error) {
+// AllowTokenBucket performs an atomic token bucket evaluation.
+func (m *Memory) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return EvalResult{}, err
 	}
+	if req.Cost < 1 {
+		return EvalResult{}, ErrInvalidCost
+	}
+	key, rate, capacity, n, ttl := req.Key, req.Rate, req.Capacity, req.Cost, req.TTL
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -367,10 +279,14 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, key string, rate float64,
 }
 
 // AllowFixedWindow performs an atomic fixed window evaluation.
-func (m *Memory) AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+func (m *Memory) AllowFixedWindow(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return EvalResult{}, err
 	}
+	if req.Cost < 1 {
+		return EvalResult{}, ErrInvalidCost
+	}
+	key, limit, window, n, ttl := req.Key, req.Limit, req.Window, req.Cost, req.TTL
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -468,10 +384,14 @@ func slidingCounterRetryMs(prev, curr, limit, n, windowMs, elapsedMs int64) int6
 }
 
 // AllowSlidingWindowCounter performs an atomic sliding window counter evaluation (Cloudflare style).
-func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return EvalResult{}, err
 	}
+	if req.Cost < 1 {
+		return EvalResult{}, ErrInvalidCost
+	}
+	key, limit, window, n, ttl := req.Key, req.Limit, req.Window, req.Cost, req.TTL
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -550,11 +470,15 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, key string, limi
 }
 
 // AllowSlidingWindowLog performs an atomic sliding window log evaluation.
-// Note: a very large single request cost n appends n timestamps under the shard lock.
-func (m *Memory) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error) {
+// Note: a very large single request cost appends that many timestamps under the shard lock.
+func (m *Memory) AllowSlidingWindowLog(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return EvalResult{}, err
 	}
+	if req.Cost < 1 {
+		return EvalResult{}, ErrInvalidCost
+	}
+	key, limit, window, n, ttl := req.Key, req.Limit, req.Window, req.Cost, req.TTL
 	s := m.getShard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()

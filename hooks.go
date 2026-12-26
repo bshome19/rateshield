@@ -1,57 +1,58 @@
 package rateshield
 
-// Hooks receives lifecycle callbacks for rate limit evaluations and errors.
-// Implementations must be safe for concurrent use and non-blocking on hot paths.
-// Avoid placing raw client IP addresses or unbounded keys into metric labels to prevent
-// high-cardinality time-series blowups.
-type Hooks interface {
+import (
+	"context"
+
+	"github.com/bshome19/rateshield/store"
+)
+
+// Hooks holds optional callbacks for rate limit evaluations and errors. Nil callbacks are skipped.
+// They run synchronously on every request with its context, so they must be safe for concurrent use
+// and must not block. Avoid placing raw client IP addresses or unbounded keys into metric labels to
+// prevent high-cardinality time-series blowups.
+//
+// To observe a store.FallbackStore switching to its secondary store, use store.FallbackConfig.
+type Hooks struct {
 	// OnAllow is called when a request is permitted.
-	OnAllow(key string, res Result)
+	OnAllow func(ctx context.Context, key string, res Result)
 
 	// OnDeny is called when a request is rejected by the rate limit.
-	OnDeny(key string, res Result)
+	OnDeny func(ctx context.Context, key string, res Result)
 
 	// OnError is called when the underlying store returns an error, or with ErrInvalidConfig when a
 	// PolicyResolver returns an unusable policy and the limiter's own limits are used instead.
-	OnError(key string, err error)
-
-	// OnFallback is called when a fallback store diverts traffic to its secondary backend.
-	OnFallback(key string, err error)
+	OnError func(ctx context.Context, key string, err error)
 }
 
-// HookFuncs implements Hooks using optional callback functions.
-// Nil function fields are safely ignored.
-type HookFuncs struct {
-	OnAllowFunc    func(key string, res Result)
-	OnDenyFunc     func(key string, res Result)
-	OnErrorFunc    func(key string, err error)
-	OnFallbackFunc func(key string, err error)
-}
-
-// OnAllow invokes OnAllowFunc if set.
-func (h HookFuncs) OnAllow(key string, res Result) {
-	if h.OnAllowFunc != nil {
-		h.OnAllowFunc(key, res)
+func (h *Hooks) error(ctx context.Context, key string, err error) {
+	if h.OnError != nil {
+		h.OnError(ctx, key, err)
 	}
 }
 
-// OnDeny invokes OnDenyFunc if set.
-func (h HookFuncs) OnDeny(key string, res Result) {
-	if h.OnDenyFunc != nil {
-		h.OnDenyFunc(key, res)
+// finish converts a store evaluation into a Result and reports the outcome. limit is the
+// configured limit, which a store may override (e.g., with a scaled failover limit).
+func (h *Hooks) finish(ctx context.Context, key string, limit int64, eval store.EvalResult, err error) (Result, error) {
+	if err != nil {
+		h.error(ctx, key, err)
+		return Result{}, err
 	}
-}
-
-// OnError invokes OnErrorFunc if set.
-func (h HookFuncs) OnError(key string, err error) {
-	if h.OnErrorFunc != nil {
-		h.OnErrorFunc(key, err)
+	if eval.Limit > 0 {
+		limit = eval.Limit
 	}
-}
-
-// OnFallback invokes OnFallbackFunc if set.
-func (h HookFuncs) OnFallback(key string, err error) {
-	if h.OnFallbackFunc != nil {
-		h.OnFallbackFunc(key, err)
+	res := Result{
+		Allowed:    eval.Allowed,
+		Limit:      limit,
+		Remaining:  eval.Remaining,
+		ResetAt:    eval.ResetAt,
+		RetryAfter: eval.RetryAfter,
 	}
+	report := h.OnAllow
+	if !res.Allowed {
+		report = h.OnDeny
+	}
+	if report != nil {
+		report(ctx, key, res)
+	}
+	return res, nil
 }
