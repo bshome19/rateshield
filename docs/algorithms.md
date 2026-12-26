@@ -27,13 +27,13 @@ limiter, err := rateshield.New(
 - **Burst Handling:** Excellent (controlled bursts up to capacity).
 - **Smoothness:** High.
 - **Memory:** $O(1)$.
-- **Performance:** Ultra-fast (<45ns in multi-key sharded memory).
+- **Performance:** Fast; see the [measurements](../README.md#performance).
 
 ---
 
 ## 2. Sliding Window Counter
 
-**Best for:** High-scale distributed web applications, Cloudflare-standard rate limiting.
+**Best for:** High-traffic services on several servers.
 
 ### How it works:
 - Divides time into sliding windows and tracks request counts across the current and previous window boundaries.
@@ -52,9 +52,9 @@ limiter, err := rateshield.New(
 
 ### Characteristics:
 - **Burst Handling:** Smooth boundary decay.
-- **Accuracy:** ~99.9% estimation accuracy.
+- **Accuracy:** Approximate. It assumes the previous window's requests were evenly spread, so it can allow or deny slightly early when they were bunched together.
 - **Memory:** $O(1)$ constant memory.
-- **Performance:** Extremely fast.
+- **Performance:** Similar to token bucket.
 
 ---
 
@@ -114,7 +114,7 @@ limiter, err := rateshield.New(
 | Algorithm | Burst Handling | Accuracy | Memory Complexity | CPU Complexity | Recommended Use Case |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | **Token Bucket** | Controlled burst | High | $O(1)$ | $O(1)$ | Public REST APIs, Bursty Traffic |
-| **Sliding Window Counter** | Smooth decay | ~99.9% | $O(1)$ | $O(1)$ | Microservices, High-QPS Endpoints |
+| **Sliding Window Counter** | Smooth decay | Approximate | $O(1)$ | $O(1)$ | Microservices, High-QPS Endpoints |
 | **Fixed Window** | Spike at boundary | Exact per window | $O(1)$ | $O(1)$ | Tier Quotas (Daily/Monthly) |
 | **Sliding Window Log** | Zero burst | 100% exact | $O(N)$ | $O(\log N)$ | Auditing, High-Security Endpoints |
 

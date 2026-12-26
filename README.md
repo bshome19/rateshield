@@ -1,90 +1,68 @@
-# 🚦 rateshield
+# rateshield
 
-A high-performance, distributed, zero-allocation rate limiting library for Go.
+Rate limiting for Go services that keeps working when Redis goes down.
 
-[![Go Version](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go)](https://go.dev/)
 [![Go Reference](https://pkg.go.dev/badge/github.com/bshome19/rateshield.svg)](https://pkg.go.dev/github.com/bshome19/rateshield)
 [![Go Report Card](https://goreportcard.com/badge/github.com/bshome19/rateshield)](https://goreportcard.com/report/github.com/bshome19/rateshield)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
----
+`rateshield` is for Go APIs that run on several servers and share their limits through Redis. If Redis fails, each server keeps limiting from memory, with its share of the limit, until Redis is back. It also works on a single server without Redis.
 
-## 🚀 Features
+- **Redis failover:** a circuit breaker switches to in-memory limits and back again. [How it works](#when-redis-goes-down)
+- **Middleware** for `net/http`, Gin, Fiber, Echo and Chi, with rate limit headers and safe client IP handling behind proxies.
+- **Four algorithms:** token bucket, fixed window, sliding window counter and sliding window log.
+- **Flexible limits:** [different limits per customer](#different-limits-per-customer), [several limits on one request](#several-limits-on-one-request), and requests that cost more than one.
+- **Redis Cluster support:** each check is one atomic script that uses the Redis clock, so servers with different clocks agree.
+- **No dependencies in the core module.** Redis and each framework are separate modules.
 
-- ⚡ **Ultra-Fast & Zero-Allocation** — Sub-40ns execution time and `0 B/op` allocations for Token Bucket, Fixed Window, and Sliding Window Counter.
-- 🪶 **Zero-Dependency Core Module** — The root module (`github.com/bshome19/rateshield`) uses Go stdlib only; Redis and framework middlewares ship as independent sub-modules.
-- 🔒 **Sharded Mutex Memory Engine** — 64-shard `hash/maphash` (per-instance seeded) in-memory store with cache-line padding and bounded `MaxEntries` (`ceil(MaxEntries/64) * 64`, minimum 64 when `> 0`) $O(1)$ approximate eviction.
-- 🔴 **Cluster-Safe Atomic Redis** — Single-RTT Lua scripts using `{hash_tag}` keys (zero `CROSSSLOT` errors) and authoritative Redis `TIME` (zero clock skew).
-- 🛡️ **Multi-Tier Resilient Failover** — Circuit-breaker-backed fallback from Primary (e.g. Redis) to Secondary (e.g. In-Memory) with `FallbackScaleFactor` to prevent limit amplification and client-cancellation safety (`context.Canceled` never trips the breaker).
-- 🎯 **Multiple Rate Limiting Algorithms** — Token Bucket, Sliding Window Counter, Fixed Window Counter, and Sliding Window Log, with weighted cost (`AllowN`) and dynamic per-key/per-tenant quotas (`PolicyResolver`).
-- 🧮 **Several Limits per Request** — Combine limits such as 10 per second and 1,000 per day with `NewMulti`.
-- 🔌 **First-Class HTTP Middleware** — Adapters for `net/http`, **Gin**, **Fiber**, **Echo**, and **Chi**.
-- 📊 **Observability Hooks & Rate Limit Headers** — Optional `Hooks` callbacks (`OnAllow`, `OnDeny`, `OnError`) that receive the request context, `FallbackConfig` callbacks for failover, plus `X-RateLimit-*` headers and the `RateLimit-*` names from an early IETF draft.
+The API may still change before v1.0.0. The [changelog](CHANGELOG.md) lists every breaking change.
 
----
+## Quick start
 
-## ⚡ Performance Benchmarks
-
-Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -run='^$' -bench=. -benchmem .`):
-
-### Zero-Allocation High-Throughput Engine (`Allow` / `AllowN`)
-| Benchmark | Execution Speed | Memory (B/op) | Allocations | Complexity |
-| :--- | :---: | :---: | :---: | :---: |
-| **Token Bucket (Multi-Key Sharded)** | **~36 ns/op** | **0 B/op** | **0 allocs/op** | $O(1)$ |
-| **Token Bucket (Single-Key Contended)** | **~407 ns/op** | **0 B/op** | **0 allocs/op** | $O(1)$ |
-| **Fixed Window (Single-Key)** | **~320 ns/op** | **0 B/op** | **0 allocs/op** | $O(1)$ |
-| **Sliding Window Counter (Single-Key)** | **~360 ns/op** | **0 B/op** | **0 allocs/op** | $O(1)$ |
-| **Sliding Window Log (Single-Key)** | **~1,986 ns/op** | **64 B/op** | **1 alloc/op** | $O(\log N)$ |
-
-> **Note:** Intel table numbers vary by ±20% across runs depending on system load and thermal conditions. Multi-key sharded benchmarks show best-case throughput where requests distribute across independent lock domains. Do not compare numbers directly across different CPUs/architectures — run `benchstat` on identical hardware.
-
-### Parallel Zipf-Skewed & Multi-Key Sample (Apple M5, `go test -run='^$' -bench=ZeroAlloc -benchmem .`)
-| Benchmark | Execution Speed | Memory (B/op) | Allocations |
-| :--- | :---: | :---: | :---: |
-| **Token Bucket (Multi-Key Sharded)** | **~60.3 ns/op** | **0 B/op** | **0 allocs/op** |
-| **Token Bucket (Zipf Hot/Cold Skew)** | **~100.5 ns/op** | **0 B/op** | **0 allocs/op** |
-| **Sliding Window Counter (Zipf Hot/Cold Skew)** | **~97.7 ns/op** | **0 B/op** | **0 allocs/op** |
-
----
-
-## 🏗️ Architecture
-
-`rateshield` follows the **Strategy Pattern** combined with **Dependency Inversion**:
-
-```
- ┌──────────────────────────────────────────────────────────────────┐
- │                        HTTP Request / API                        │
- └────────────────────────────────┬─────────────────────────────────┘
-                                  │
-                                  ▼
- ┌──────────────────────────────────────────────────────────────────┐
- │                   Middleware / Key Extractor                     │
- │          (net/http, Gin, Fiber, Echo, Chi | IP / User)           │
- └────────────────────────────────┬─────────────────────────────────┘
-                                  │
-                                  ▼
- ┌──────────────────────────────────────────────────────────────────┐
- │                        rateshield.Limiter                        │
- └────────────────────────────────┬─────────────────────────────────┘
-                                  │
-         ┌────────────────────────┼────────────────────────┐
-         ▼                        ▼                        ▼
- ┌───────────────┐        ┌───────────────┐        ┌───────────────┐
- │ Token Bucket  │        │ Fixed Window  │        │Sliding Window │
- └───────┬───────┘        └───────┬───────┘        └───────┬───────┘
-         │                        │                        │
-         └────────────────────────┼────────────────────────┘
-                                  │
-                                  ▼
- ┌──────────────────────────────────────────────────────────────────┐
- │                         store.Store                              │
- │   (Sharded Memory | Atomic Redis Lua | Resilient Fallback)       │
- └──────────────────────────────────────────────────────────────────┘
+```bash
+go get github.com/bshome19/rateshield
 ```
 
----
+```go
+package main
 
-## 📦 Installation
+import (
+	"log"
+	"net/http"
+
+	"github.com/bshome19/rateshield"
+	"github.com/bshome19/rateshield/middleware"
+)
+
+func main() {
+	// Each client IP gets 5 requests per second, with bursts of up to 10.
+	limiter, err := rateshield.New(
+		rateshield.WithRate(5),
+		rateshield.WithCapacity(10),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer limiter.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("hello\n"))
+	})
+
+	log.Fatal(http.ListenAndServe(":8080", middleware.StdlibSimple(limiter)(mux)))
+}
+```
+
+Send 15 requests at once, and the ones over the limit get a `429`:
+
+```bash
+seq 15 | xargs -P 15 -I{} curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080/
+```
+
+Behind a load balancer or proxy, every request seems to come from the proxy's IP. Read [Running behind a proxy](#running-behind-a-proxy) before you deploy.
+
+## Installation
 
 Install only the zero-dependency core module:
 
@@ -113,11 +91,9 @@ go get github.com/bshome19/rateshield/middleware/chi
 | `github.com/bshome19/rateshield/middleware/gin` | **Go 1.26+** | Patched `golang.org/x/*` / `quic-go` require Go 1.26 |
 | `github.com/bshome19/rateshield/store/redis` | **Go 1.26+** | `go-redis/v9` requires Go 1.26 |
 
----
+## Usage
 
-## 🚦 Quick Start
-
-### 1. Basic Usage (Unified Options API)
+### Without HTTP
 
 ```go
 package main
@@ -156,9 +132,9 @@ func main() {
 }
 ```
 
----
+`AllowN(ctx, key, n)` charges `n` requests at once, for example for a batch or an expensive call.
 
-### 2. Distributed Redis Storage
+### Sharing limits through Redis
 
 ```go
 package main
@@ -198,49 +174,53 @@ func main() {
 }
 ```
 
----
+### When Redis goes down
 
-### 3. Multi-Tier Resilient Storage Fallback
-
-Automatically falls back to bounded local in-memory rate limiting if Redis fails, using a circuit breaker and optional `FallbackScaleFactor` (e.g., `1.0 / replicas`) to prevent per-node limit amplification:
+`NewFallback` wraps the Redis store and switches to an in-memory store when Redis fails:
 
 ```go
-primaryRedis, _ := rstore.New(rstore.Config{Client: redisClient})
-secondaryMem := store.NewMemoryWithConfig(store.MemoryConfig{
-	MaxEntries: 100_000, // bounded memory to protect against key-cardinality DoS
-})
+redisStore, err := rstore.New(rstore.Config{Client: rdb})
+if err != nil {
+	log.Fatal(err)
+}
 
-resilientStore, err := store.NewFallback(store.FallbackConfig{
-	Primary:             primaryRedis,
-	Secondary:           secondaryMem,
-	FallbackScaleFactor: 0.25, // e.g., 4 API replicas
+resilient, err := store.NewFallback(store.FallbackConfig{
+	Primary: redisStore,
+	Secondary: store.NewMemoryWithConfig(store.MemoryConfig{
+		MaxEntries: 100_000, // bounds memory use
+	}),
+	FallbackScaleFactor: 0.25, // 4 servers, so each allows a quarter of the limit
 	OnFallback: func(ctx context.Context, key string, err error) {
-		slog.WarnContext(ctx, "rate limiter using fallback store", "error", err)
+		slog.WarnContext(ctx, "rate limiting from memory", "error", err)
 	},
 })
 if err != nil {
 	log.Fatal(err)
 }
-defer resilientStore.Close() // also closes Primary and Secondary
+defer resilient.Close() // also closes both stores
 
-limiter, _ := rateshield.New(
-	rateshield.WithAlgorithm(rateshield.TokenBucketAlgorithm),
-	rateshield.WithStore(resilientStore),
-	// Every hook is optional and receives the request's context.
-	rateshield.WithHooks(rateshield.Hooks{
-		OnDeny: func(ctx context.Context, key string, res rateshield.Result) {
-			slog.InfoContext(ctx, "rate limited", "retry_after", res.RetryAfter)
-		},
-		OnError: func(ctx context.Context, key string, err error) {
-			slog.ErrorContext(ctx, "rate limiter error", "error", err)
-		},
-	}),
+limiter, err := rateshield.New(
+	rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
+	rateshield.WithLimit(100),
+	rateshield.WithWindow(time.Minute),
+	rateshield.WithStore(resilient),
 )
 ```
 
----
+1. A request that fails on Redis is checked in memory instead.
+2. After 5 failures in a row, requests skip Redis, so they no longer wait for it to time out.
+3. After 5 seconds, one request at a time tries Redis again. Two successes in a row switch back to it.
 
-### 4. Dynamic Per-Key / Per-Tenant Quotas
+Change these numbers with `FailureThreshold`, `Cooldown` and `SuccessThreshold`.
+
+- **Set `FallbackScaleFactor` to `1.0 / servers`.** Without it, each server allows the full limit, so 4 servers together allow 4 times as much. A scaled limit never goes below 1.
+- **Counts don't carry over.** The in-memory store starts empty, so a client can get some extra requests at the switch.
+- **Give the Redis client short timeouts.** Until the breaker opens, each failing request waits for them.
+- **Client disconnects don't count as failures.** A canceled request context never trips the breaker.
+
+Without `NewFallback`, the middleware's `FailStrategy` decides what happens when the store fails. `FailOpen`, the default, lets requests through. Use `FailClosed` for login, one-time code, password reset and payment endpoints, so an outage can't be used to get around the limit; blocked requests get a `503`.
+
+### Different limits per customer
 
 ```go
 limiter, _ := rateshield.New(
@@ -258,9 +238,7 @@ limiter, _ := rateshield.New(
 
 If the resolver returns an unusable policy, such as `Limit: 0`, the limiter's own limits apply and `Hooks.OnError` receives `ErrInvalidConfig`. To block a tenant entirely, reject its requests before the limiter.
 
----
-
-### 5. Several Limiters on One Store
+### Several limiters on one store
 
 Limiters that share a store and see the same keys (for example, both keyed by IP) need distinct names. Without them, limiters using the same algorithm consume each other's quota:
 
@@ -281,7 +259,7 @@ login, _ := rateshield.New(
 )
 ```
 
-### 6. Several Limits on One Request
+### Several limits on one request
 
 `NewMulti` combines limiters into one that allows a request only if all of them do. The result works with every middleware:
 
@@ -313,9 +291,26 @@ limiter, err := rateshield.NewMulti(perSecond, perDay)
 - **Redis:** each limit is a separate round trip.
 - **Store failures:** checking stops at the first limit whose store fails, and the middleware's `FailStrategy` decides what happens.
 
----
+### Logging and metrics
 
-## 🔌 Framework Support
+Every hook is optional and receives the request's context:
+
+```go
+limiter, err := rateshield.New(
+	rateshield.WithHooks(rateshield.Hooks{
+		OnDeny: func(ctx context.Context, key string, res rateshield.Result) {
+			slog.InfoContext(ctx, "rate limited", "retry_after", res.RetryAfter)
+		},
+		OnError: func(ctx context.Context, key string, err error) {
+			slog.ErrorContext(ctx, "rate limiter error", "error", err)
+		},
+	}),
+)
+```
+
+`OnAllow` runs for each allowed request.
+
+## Framework support
 
 ### Standard `net/http`
 ```go
@@ -351,7 +346,7 @@ r.GET("/tenants/:id", rgin.New(rgin.Config{
 }), handler)
 ```
 
-The extractors in the next section take an `*http.Request`. With Gin, wrap them: `rgin.KeyFromRequest(rateshield.KeyByHeader("X-API-Key"))`.
+The [key extractors](#choosing-what-to-limit-by) take an `*http.Request`. With Gin, wrap them: `rgin.KeyFromRequest(rateshield.KeyByHeader("X-API-Key"))`.
 
 ### Fiber
 ```go
@@ -377,7 +372,7 @@ r := chi.NewRouter()
 r.Use(rchi.NewSimple(limiter))
 ```
 
-### Custom Responses
+### Custom responses
 
 Every middleware config accepts the same handlers, using the framework's own context type:
 
@@ -398,11 +393,44 @@ login := middleware.Stdlib(middleware.Config{
 
 `StoreErrorHandler` requires `FailClosed`: with `FailOpen` it would never run, so creating the middleware panics.
 
----
+### Response headers
 
-## 🔑 Key Extractors & Security
+| Header | Value |
+| :--- | :--- |
+| `X-RateLimit-Limit`, `RateLimit-Limit` | The limit |
+| `X-RateLimit-Remaining`, `RateLimit-Remaining` | Requests left |
+| `X-RateLimit-Reset` | When the limit resets, as a Unix timestamp |
+| `RateLimit-Reset` | Seconds until the limit resets |
+| `Retry-After` | Seconds to wait; only on denied requests |
 
-> ⚠️ **Breaking Migration Warning (`KeyByIP` Default):** `KeyByIP` now reads **only** `r.RemoteAddr` and ignores `X-Forwarded-For` / `X-Real-IP` by default (Echo's default likewise uses `rateshield.KeyByIP(c.Request())`). If your service runs behind **Nginx, AWS ALB, Cloudflare, or Render** and uses `*Simple` defaults, **all users will collapse into the reverse-proxy IP bucket and hit 429s** until you explicitly configure `NewTrustedIPExtractor` or `KeyByTrustedHops`. In **Fiber**, `c.IP()` reads `RemoteAddr` unless `ProxyHeader` is set — if you enable `ProxyHeader`, also configure `EnableTrustedProxyCheck: true` and `TrustedProxies` in `fiber.Config` to avoid header spoofing.
+The `RateLimit-*` names come from an early IETF draft.
+
+## Running behind a proxy
+
+By default, the middleware limits by the address that opened the connection and ignores `X-Forwarded-For`, because any client can send that header. Behind Nginx, a load balancer, Cloudflare or a platform such as Render, that address is the proxy's, so **all your users would share one limit**. Tell `rateshield` which proxies to trust:
+
+```go
+clientIP, err := rateshield.NewTrustedIPExtractor(rateshield.TrustedIPConfig{
+	TrustedProxies: []string{"10.0.0.0/8"}, // your proxies' addresses
+})
+if err != nil {
+	log.Fatal(err)
+}
+
+handler := middleware.Stdlib(middleware.Config{
+	Limiter:      limiter,
+	KeyExtractor: clientIP,
+})(mux)
+```
+
+If the proxies' addresses change, use `rateshield.KeyByTrustedHops(1)`, where `1` is the number of proxies in front of your app. Only use it if clients can't reach the app without going through them.
+
+- **Chi:** the same `KeyExtractor` works in `rchi.Config`.
+- **Gin:** `KeyExtractor: rgin.KeyFromRequest(clientIP)`
+- **Echo:** `KeyExtractor: func(c echo.Context) string { return clientIP(c.Request()) }`
+- **Fiber** uses `c.IP()`, so configure Fiber itself: set `ProxyHeader`, `EnableTrustedProxyCheck: true` and `TrustedProxies` in `fiber.Config`. For `ProxyHeader`, choose a header your proxy always overwrites, such as `X-Real-IP` set by Nginx or `CF-Connecting-IP` from Cloudflare. Avoid `X-Forwarded-For`: most proxies append to it, and Fiber reads the part a client can fake.
+
+### Choosing what to limit by
 
 | Key Extractor | Description | Recommended Use Case |
 | :--- | :--- | :--- |
@@ -417,22 +445,18 @@ login := middleware.Stdlib(middleware.Config{
 
 If an extractor returns an empty key, for example because the header is missing, the middleware limits by client IP instead. Use `Skip` to exempt requests.
 
-> 🔒 **Security Tip — `FailOpen` vs. `FailClosed`:** `FailOpen` prioritizes general API availability when the storage backend is unreachable. For **auth, login, OTP, password reset, and payment endpoints**, explicitly configure `FailClosed` on the middleware config to prevent brute-force bypasses during outages. Blocked requests get a `503`.
-
----
-
-## 📊 Algorithm Comparison
+## Algorithms
 
 | Algorithm | Recommended Use Case | Pros | Cons |
 | :--- | :--- | :--- | :--- |
 | **Token Bucket** | API Rate Limiting, Bursty Traffic | Handles sudden bursts smoothly; high precision. | Requires tracking rate & capacity. |
-| **Sliding Window Counter** | High-Scale Distributed Web Services | $O(1)$ memory; smooth boundary transition; Cloudflare standard. | Approximate estimation near boundary (~99.9% accuracy). |
+| **Sliding Window Counter** | High-Scale Distributed Web Services | $O(1)$ memory; no burst at window boundaries. | Approximate: assumes the previous window's requests were evenly spread. |
 | **Fixed Window** | Simple APIs, Fixed Quotas (e.g. 1000/day) | Extremely simple, low overhead. | Traffic spike at window boundaries. |
 | **Sliding Window Log** | Audit Compliance, Strict Zero-Burst APIs | 100% exact request log tracking. | $O(N)$ memory growth under heavy QPS. |
 
----
+See [Algorithms](docs/algorithms.md) for how each one works.
 
-## ⚙️ Options Reference
+## Options
 
 `New` returns `ErrInvalidConfig` if you pass an option the selected algorithm does not use.
 
@@ -451,8 +475,73 @@ If an extractor returns an empty key, for example because the header is missing,
 
 `FailStrategy` and `KeyExtractor` are set on the HTTP middleware config, not on the limiter.
 
----
+## Which library should I use?
 
-## 📄 License
+`rateshield` fits best when several servers share limits through Redis and must keep limiting if it fails. It is also new, so the established libraries below have seen far more production use.
 
-Distributed under the MIT License. See `LICENSE` for more information.
+| If you want | Consider |
+| :--- | :--- |
+| One limit inside one process, or to wait for a slot instead of rejecting | [`golang.org/x/time/rate`](https://pkg.go.dev/golang.org/x/time/rate) |
+| A small `net/http` or Chi limiter, with an optional Redis backend that falls back to memory | [`go-chi/httprate`](https://github.com/go-chi/httprate) |
+| A small GCRA limiter for Redis, without middleware | [`go-redis/redis_rate`](https://github.com/go-redis/redis_rate) |
+| A long-established limiter for `net/http`, Gin or FastHTTP | [`ulule/limiter`](https://github.com/ulule/limiter) |
+| A leaky bucket or built-in Prometheus metrics | [`AliRizaAynaci/gorl`](https://github.com/AliRizaAynaci/gorl) |
+| Redis limits with a circuit breaker and per-server limits during an outage, on `net/http`, Gin, Fiber, Echo or Chi | `rateshield` |
+
+Based on each project's documentation in December 2026. Corrections are welcome.
+
+## Performance
+
+In-memory store, called from 10 goroutines at once on an Apple M5 with Go 1.27. Each figure is the median of six runs:
+
+| Algorithm | 64 keys | One key |
+| :--- | ---: | ---: |
+| Token bucket | 62 ns | 199 ns |
+| Fixed window | 60 ns | 181 ns |
+| Sliding window counter | 61 ns | 184 ns |
+| Sliding window log | not measured | 850 ns |
+
+None of these runs allocated memory per request. The sliding window log stores a timestamp for every allowed request, so its memory grows with the limit.
+
+One key is slower because every goroutine waits for the same lock. With Redis, the network round trip matters far more than any of these numbers. To measure on your own machine:
+
+```bash
+go test -run='^$' -bench=. -benchmem -count=6 .
+```
+
+## How it works
+
+```
+ ┌──────────────────────────────────────────────────────────────────┐
+ │                        HTTP Request / API                        │
+ └────────────────────────────────┬─────────────────────────────────┘
+                                  │
+                                  ▼
+ ┌──────────────────────────────────────────────────────────────────┐
+ │                   Middleware / Key Extractor                     │
+ │          (net/http, Gin, Fiber, Echo, Chi | IP / User)           │
+ └────────────────────────────────┬─────────────────────────────────┘
+                                  │
+                                  ▼
+ ┌──────────────────────────────────────────────────────────────────┐
+ │                        rateshield.Limiter                        │
+ └────────────────────────────────┬─────────────────────────────────┘
+                                  │
+         ┌────────────────────────┼────────────────────────┐
+         ▼                        ▼                        ▼
+ ┌───────────────┐        ┌───────────────┐        ┌───────────────┐
+ │ Token Bucket  │        │ Fixed Window  │        │Sliding Window │
+ └───────┬───────┘        └───────┬───────┘        └───────┬───────┘
+         │                        │                        │
+         └────────────────────────┼────────────────────────┘
+                                  │
+                                  ▼
+ ┌──────────────────────────────────────────────────────────────────┐
+ │                         store.Store                              │
+ │   (Sharded Memory | Atomic Redis Lua | Resilient Fallback)       │
+ └──────────────────────────────────────────────────────────────────┘
+```
+
+## License
+
+[MIT](LICENSE)
