@@ -78,7 +78,7 @@ func New(cfg Config) labstackecho.MiddlewareFunc {
 				return next(c)
 			}
 
-			middleware.SetRateLimitHeadersValue(c.Response().Writer, result)
+			middleware.SetRateLimitHeaders(c.Response().Writer, result)
 
 			if !result.Allowed {
 				var numBuf [20]byte

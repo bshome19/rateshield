@@ -67,7 +67,7 @@ fuzz:
 
 # Run benchmarks (algorithms only, skipping unit tests)
 bench:
-	go test -run='^$$' -bench=. -benchmem -benchtime=3s ./algorithms/
+	go test -run='^$$' -bench=. -benchmem -benchtime=3s .
 
 # Run all benchmarks across all testable modules
 bench-all:
@@ -130,7 +130,7 @@ cover:
 
 # CPU & memory profiling (algorithms only, skipping unit tests)
 profile:
-	go test -run='^$$' -cpuprofile=cpu.pprof -memprofile=mem.pprof -bench=. -benchtime=5s ./algorithms/
+	go test -run='^$$' -cpuprofile=cpu.pprof -memprofile=mem.pprof -bench=. -benchtime=5s .
 	@echo "CPU profile: cpu.pprof"
 	@echo "Memory profile: mem.pprof"
 	@echo "View with: go tool pprof cpu.pprof"

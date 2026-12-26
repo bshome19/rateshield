@@ -62,31 +62,33 @@ func FormatDeniedRetryAfterSeconds(d time.Duration) int64 {
 	return secs
 }
 
-// SetRateLimitHeaders sets both legacy X-RateLimit-* and modern IETF RateLimit-* headers.
-func SetRateLimitHeaders(w http.ResponseWriter, result *rateshield.Result) {
-	if result == nil {
-		return
-	}
-	SetRateLimitHeadersValue(w, *result)
-}
-
-// SetRateLimitHeadersValue sets rate-limit headers from a Result value without requiring a heap pointer.
-func SetRateLimitHeadersValue(w http.ResponseWriter, result rateshield.Result) {
+// SetRateLimitHeaders sets the X-RateLimit-Limit, -Remaining and -Reset headers and their RateLimit-*
+// equivalents. X-RateLimit-Reset is a Unix time, and RateLimit-Reset is the number of seconds left.
+//
+// The RateLimit-* names come from an early draft of the IETF RateLimit header specification. Later
+// drafts replaced them with RateLimit and RateLimit-Policy, which are not sent because their format
+// is still changing.
+func SetRateLimitHeaders(w http.ResponseWriter, result rateshield.Result) {
 	limitStr := strconv.FormatInt(result.Limit, 10)
 	remainingStr := strconv.FormatInt(result.Remaining, 10)
 	resetUnix := strconv.FormatInt(result.ResetAt.Unix(), 10)
 
-	// Standard legacy headers
 	w.Header().Set("X-RateLimit-Limit", limitStr)
 	w.Header().Set("X-RateLimit-Remaining", remainingStr)
 	w.Header().Set("X-RateLimit-Reset", resetUnix)
 
-	// Modern IETF Draft headers
 	w.Header().Set("RateLimit-Limit", limitStr)
 	w.Header().Set("RateLimit-Remaining", remainingStr)
 
 	resetDelta := FormatRetryAfterSeconds(time.Until(result.ResetAt))
 	w.Header().Set("RateLimit-Reset", strconv.FormatInt(resetDelta, 10))
+}
+
+// SetRateLimitHeadersValue is the old name of SetRateLimitHeaders.
+//
+// Deprecated: use SetRateLimitHeaders. It will be removed in v1.0.0.
+func SetRateLimitHeadersValue(w http.ResponseWriter, result rateshield.Result) {
+	SetRateLimitHeaders(w, result)
 }
 
 // DefaultDeniedHandler writes a standard 429 JSON error response with a Retry-After header.

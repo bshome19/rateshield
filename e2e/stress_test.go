@@ -77,6 +77,9 @@ func TestE2E_DistributedRedisStress(t *testing.T) {
 		t.Fatalf("failed to start miniredis: %v", err)
 	}
 	defer mr.Close()
+	// Stop the server clock mid-window. The requests take long enough to run into the next window,
+	// where the previous count decays and a few more than the limit are correctly allowed.
+	mr.SetTime(time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC))
 
 	rClient := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	rStore, err := rstore.New(rstore.Config{

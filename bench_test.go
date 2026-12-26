@@ -1,4 +1,4 @@
-package algorithms
+package rateshield
 
 import (
 	"context"
@@ -120,7 +120,7 @@ func BenchmarkSlidingWindowLog_Memory_ZeroAlloc(b *testing.B) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	sw, err := NewSlidingWindow(SlidingWindowConfig{
+	sw, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  10000,
 		Window: 5 * time.Millisecond,
 		Store:  memStore,

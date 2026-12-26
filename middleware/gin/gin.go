@@ -79,7 +79,7 @@ func New(cfg Config) gingonic.HandlerFunc {
 			return
 		}
 
-		middleware.SetRateLimitHeadersValue(c.Writer, result)
+		middleware.SetRateLimitHeaders(c.Writer, result)
 
 		if !result.Allowed {
 			var numBuf [20]byte

@@ -504,23 +504,29 @@ func TestConfig_Defaults(t *testing.T) {
 }
 
 func TestSetRateLimitHeaders(t *testing.T) {
-	result := &rateshield.Result{
-		Limit:     100,
-		Remaining: 95,
-		ResetAt:   time.Now().Add(time.Minute),
-	}
+	resetAt := time.Now().Add(time.Minute)
+	result := rateshield.Result{Limit: 100, Remaining: 95, ResetAt: resetAt}
 
-	rr := httptest.NewRecorder()
-	SetRateLimitHeaders(rr, result)
-
-	if rr.Header().Get("X-RateLimit-Limit") != "100" {
-		t.Error("X-RateLimit-Limit not set correctly")
-	}
-	if rr.Header().Get("X-RateLimit-Remaining") != "95" {
-		t.Error("X-RateLimit-Remaining not set correctly")
-	}
-	if rr.Header().Get("X-RateLimit-Reset") == "" {
-		t.Error("X-RateLimit-Reset not set")
+	for name, set := range map[string]func(http.ResponseWriter, rateshield.Result){
+		"SetRateLimitHeaders":      SetRateLimitHeaders,
+		"SetRateLimitHeadersValue": SetRateLimitHeadersValue, //nolint:staticcheck // must keep working until v1.0.0
+	} {
+		t.Run(name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			set(rr, result)
+			for header, want := range map[string]string{
+				"X-RateLimit-Limit":     "100",
+				"X-RateLimit-Remaining": "95",
+				"X-RateLimit-Reset":     strconv.FormatInt(resetAt.Unix(), 10),
+				"RateLimit-Limit":       "100",
+				"RateLimit-Remaining":   "95",
+				"RateLimit-Reset":       "60",
+			} {
+				if got := rr.Header().Get(header); got != want {
+					t.Errorf("%s = %q, want %q", header, got, want)
+				}
+			}
+		})
 	}
 }
 
