@@ -9,13 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Safer defaults: settings that silently left an application without limits now fail loudly or keep limiting.
 Simpler core API: one way to call a limiter, and stores, hooks and policy resolvers that can gain features without breaking again.
+Clearer middleware: separate handlers for denied requests and store failures, and names that say what they do.
 Upgrade the root module, `store/redis` and the middleware modules together; v0.4.0 sub-modules do not compile with this version.
 
 ### Upgrade notes
 These compile without changes but behave differently:
 - **Closing stores:** `limiter.Close()` no longer closes a store you passed in. Close the store yourself, or its connections and goroutines stay open.
 - **Requests without a key:** when a `KeyExtractor` returns `""`, the request is limited by client IP. If you returned `""` to exempt requests, use `Skip` instead.
-- **IPv6 clients:** `KeyByIP`, `KeyByTrustedHops`, `NewTrustedIPExtractor`, the middleware defaults and Fiber's IP extractors group IPv6 clients by `/64`, so their keys change and their quotas start fresh. For exact addresses, use `KeyByRealIP`, or `IPv6PrefixBits: 128` behind a proxy.
+- **IPv6 clients:** `KeyByIP`, `KeyByTrustedHops`, `NewTrustedIPExtractor`, the middleware defaults and Fiber's IP extractors group IPv6 clients by `/64`, so their keys change and their quotas start fresh. For exact addresses, use `KeyByExactIP`, or `IPv6PrefixBits: 128` behind a proxy.
+- **Store failures:** with `FailClosed`, blocked requests get a 503 instead of a 500. Update alerts or clients that look for the 500.
 - **Nil limiters:** creating middleware with a nil `Limiter` panics. Check the error from `rateshield.New`.
 
 These need code changes:
@@ -30,8 +32,25 @@ These need code changes:
 | `FallbackConfig` callbacks `func(err error)` and `func(key string, err error)` | the same with `ctx context.Context` first |
 | `s.AllowFixedWindow(ctx, key, limit, window, n, ttl)` | `s.AllowFixedWindow(ctx, store.WindowRequest{Key: key, Limit: limit, Window: window, Cost: n, TTL: ttl})` |
 | `s.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)` | `s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: key, Rate: rate, Capacity: capacity, Cost: n, TTL: ttl})` |
+| `ErrorHandler: func(w, r, result *rateshield.Result)` in a middleware config | `DeniedHandler: func(w, r, result rateshield.Result)`, likewise for Gin, Echo and Fiber |
+| `KeyExtractor: rateshield.KeyByHeader("X-API-Key")` with Gin | `KeyExtractor: rgin.KeyFromRequest(rateshield.KeyByHeader("X-API-Key"))` |
 
 Custom stores and custom limiters need their method signatures changed the same way.
+
+These old names still work and will be removed in v1.0.0:
+
+| Deprecated | Use |
+| :--- | :--- |
+| `rateshield.SlidingWindow`, `SlidingWindowConfig`, `NewSlidingWindow`, `SlidingWindowAlgorithm` | `SlidingWindowLog`, `SlidingWindowLogConfig`, `NewSlidingWindowLog`, `SlidingWindowLogAlgorithm` |
+| `rateshield.KeyByRealIP`, which never read `X-Real-IP` | `KeyByExactIP` |
+| the `algorithms` package | the `rateshield` package; `algorithms.NewSlidingWindow` is `rateshield.NewSlidingWindowLog` |
+| `middleware.DefaultErrorHandler` | `DefaultDeniedHandler` |
+| `GinConfig`, `Gin`, `GinSimple`, and the same for Chi, Echo and Fiber | `Config`, `New`, `NewSimple` in the same package |
+| `chi.ChiKeyByURLParam` | `chi.KeyByURLParam` |
+| `chi.ChiRateLimit`, `ChiOption` and the `WithChi…` options | `chi.New` with `chi.Config` |
+| `echo.EchoKeyByPath`, `EchoKeyByIPAndPath`, which use the route template | `echo.KeyByRoute`, `KeyByIPAndRoute` |
+| `fiber.FiberKeyByRoute`, `FiberKeyByIPAndRoute`, which use the raw path | `fiber.KeyByPath`, `KeyByIPAndPath` |
+| other `EchoKeyBy…` and `FiberKeyBy…` functions | the same name without `Echo` or `Fiber` |
 
 ### Security
 - **Missing header lifted the limit:** with `KeyByHeader` and similar extractors, a client could avoid the limit by leaving the header out. Chi's `ChiKeyByURLParam` never limited anything when attached with `Use` on a top-level router. Both now limit by client IP.
@@ -41,9 +60,14 @@ Custom stores and custom limiters need their method signatures changed the same 
 - `KeyByUserAndEndpoint` prefixes user IDs with `user:`, so a user ID cannot match another client's IP address.
 
 ### Added
+- `StoreErrorHandler` on every middleware config, for the response when the store fails and `FailClosed` blocks the request. Setting it without `FailClosed` panics, because it would never run.
+- `KeyFromRequest` in `middleware/gin`, which adapts extractors that take an `*http.Request`.
 - `store.ErrInvalidCost`, the same error as `rateshield.ErrInvalidCost`. The memory, Redis and fallback stores return it for a `Cost` below 1, so a forgotten field is an error instead of a free request.
 
 ### Changed
+- **Breaking:** the middleware `ErrorHandler` is named `DeniedHandler` and receives a `Result` instead of a `*Result`.
+- **Breaking:** `FailClosed` middleware responds with 503 instead of 500 when the store fails.
+- **Breaking:** Gin's `KeyExtractor` takes a `*gin.Context`, so it can read route parameters.
 - **Breaking:** `Allow` and `AllowN` return `Result` instead of `*Result`, without allocating it on the heap.
 - **Breaking:** `Store` methods take a `TokenBucketRequest` or `WindowRequest` instead of up to six positional arguments, so fields can be added later without breaking custom stores.
 - **Breaking:** `Hooks` is a struct of optional functions instead of an interface.
@@ -53,6 +77,9 @@ Custom stores and custom limiters need their method signatures changed the same 
 - **Breaking:** `store.NewFallback` returns `(*FallbackStore, error)`. It rejects a nil `Primary` and a `FallbackScaleFactor` outside 0 to 1, such as `4` instead of `0.25`.
 - **Breaking:** `NewTrustedIPExtractor` returns `ErrInvalidConfig` when nothing is trusted, `TrustedHops` is negative or combined with trusted proxies, or a prefix is invalid.
 - `KeyByIPv6Prefix` with a nil base masks the exact client address, and `MaskIPv6` can widen an IPv6 prefix.
+
+### Deprecated
+- The `algorithms` package, which repeats the root package, Chi's functional options, and the names listed in the upgrade notes. They will be removed in v1.0.0.
 
 ### Removed
 - **Breaking:** `FastLimiter`, `AllowFast`, `AllowNFast` and `middleware.AllowRequest`. `Allow` and `AllowN` now do the same.

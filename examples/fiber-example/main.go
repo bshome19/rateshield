@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	rfiber "github.com/bshome19/rateshield/middleware/fiber"
 	"github.com/bshome19/rateshield/store"
 	"github.com/gofiber/fiber/v2"
@@ -24,7 +24,7 @@ func run() error {
 	memStore := store.NewMemory()
 
 	// Create limiter: 10 requests per minute
-	limiter, err := algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
+	limiter, err := rateshield.NewSlidingWindowLog(rateshield.SlidingWindowLogConfig{
 		Limit:  10,
 		Window: time.Minute,
 		Store:  memStore,
@@ -43,9 +43,9 @@ func run() error {
 	})
 
 	// Apply global rate limiting
-	app.Use(rfiber.Fiber(rfiber.FiberConfig{
+	app.Use(rfiber.New(rfiber.Config{
 		Limiter:      limiter,
-		KeyExtractor: rfiber.FiberKeyByIP(),
+		KeyExtractor: rfiber.KeyByIP(),
 	}))
 
 	// Root endpoint
@@ -62,7 +62,7 @@ func run() error {
 	})
 
 	// API group with stricter limits
-	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
 		Rate:     2,
 		Capacity: 5,
 		Store:    memStore,
@@ -72,9 +72,9 @@ func run() error {
 	}
 
 	api := app.Group("/api")
-	api.Use(rfiber.Fiber(rfiber.FiberConfig{
+	api.Use(rfiber.New(rfiber.Config{
 		Limiter:      apiLimiter,
-		KeyExtractor: rfiber.FiberKeyByIPAndRoute(),
+		KeyExtractor: rfiber.KeyByIPAndPath(),
 	}))
 
 	api.Get("/users", func(c *fiber.Ctx) error {

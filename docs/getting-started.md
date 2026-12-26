@@ -56,25 +56,25 @@ Choose an algorithm and create a limiter:
 import (
     "time"
 
-    "github.com/bshome19/rateshield/algorithms"
+    "github.com/bshome19/rateshield"
 )
 
 // Token Bucket: 10 req/sec, burst of 20
-limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+limiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
     Rate:     10,
     Capacity: 20,
     Store:    memStore,
 })
 
 // Sliding Window Counter: 100 requests per minute
-limiter, err := algorithms.NewSlidingWindowCounter(algorithms.SlidingWindowCounterConfig{
+limiter, err := rateshield.NewSlidingWindowCounter(rateshield.SlidingWindowCounterConfig{
     Limit:  100,
     Window: time.Minute,
     Store:  memStore,
 })
 
 // Fixed Window: 1000 requests per hour
-limiter, err := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{
+limiter, err := rateshield.NewFixedWindow(rateshield.FixedWindowConfig{
     Limit:  1000,
     Window: time.Hour,
     Store:  memStore,
@@ -120,16 +120,16 @@ handler := middleware.Stdlib(middleware.Config{
 })(yourHandler)
 
 // For Gin
-router.Use(rgin.GinSimple(limiter))
+router.Use(rgin.NewSimple(limiter))
 
 // For Fiber
-app.Use(rfiber.FiberSimple(limiter))
+app.Use(rfiber.NewSimple(limiter))
 
 // For Echo
-e.Use(recho.EchoSimple(limiter))
+e.Use(recho.NewSimple(limiter))
 
 // For Chi
-r.Use(rchi.ChiSimple(limiter))
+r.Use(rchi.NewSimple(limiter))
 ```
 
 ## Next Steps

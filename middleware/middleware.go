@@ -21,9 +21,14 @@ type Config struct {
 	// Prefer bounded route templates over raw URL paths with IDs to avoid key-cardinality blowups.
 	KeyExtractor rateshield.KeyExtractor
 
-	// ErrorHandler is called when rate limit is exceeded.
-	// Defaults to a JSON error response if not provided.
-	ErrorHandler func(w http.ResponseWriter, r *http.Request, result *rateshield.Result)
+	// DeniedHandler responds to requests over the limit. The rate limit and Retry-After headers
+	// are already set. Defaults to DefaultDeniedHandler.
+	DeniedHandler func(w http.ResponseWriter, r *http.Request, result rateshield.Result)
+
+	// StoreErrorHandler responds to requests blocked because the limiter's store failed. It requires
+	// FailStrategy: FailClosed, since FailOpen lets those requests through; creating the middleware
+	// panics otherwise. Defaults to a 503 response. To observe store errors, use rateshield.Hooks.
+	StoreErrorHandler func(w http.ResponseWriter, r *http.Request, err error)
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
 	// FailOpen prioritizes general availability; auth, login, OTP, and payment endpoints
@@ -84,13 +89,9 @@ func SetRateLimitHeadersValue(w http.ResponseWriter, result rateshield.Result) {
 	w.Header().Set("RateLimit-Reset", strconv.FormatInt(resetDelta, 10))
 }
 
-// DefaultErrorHandler writes a standard 429 JSON error response with Retry-After header.
-// When result is nil, Retry-After defaults to 1 second and HTTP 429 is still emitted.
-func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
-	retryAfterSec := int64(1)
-	if result != nil {
-		retryAfterSec = FormatDeniedRetryAfterSeconds(result.RetryAfter)
-	}
+// DefaultDeniedHandler writes a standard 429 JSON error response with a Retry-After header.
+func DefaultDeniedHandler(w http.ResponseWriter, r *http.Request, result rateshield.Result) {
+	retryAfterSec := FormatDeniedRetryAfterSeconds(result.RetryAfter)
 	var numBuf [20]byte
 	retryStr := string(strconv.AppendInt(numBuf[:0], retryAfterSec, 10))
 	w.Header().Set("Content-Type", "application/json")
@@ -102,4 +103,18 @@ func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshi
 	body = strconv.AppendInt(body, retryAfterSec, 10)
 	body = append(body, '}')
 	_, _ = w.Write(body) //nolint:gosec // G705 false positive: body is constant text and an integer
+}
+
+// DefaultErrorHandler writes the same response as DefaultDeniedHandler. A nil result means Retry-After: 1.
+//
+// Deprecated: use DefaultDeniedHandler. It will be removed in v1.0.0.
+func DefaultErrorHandler(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
+	if result == nil {
+		result = &rateshield.Result{}
+	}
+	DefaultDeniedHandler(w, r, *result)
+}
+
+func defaultStoreErrorHandler(w http.ResponseWriter, _ *http.Request, _ error) {
+	http.Error(w, "rate limit store error", http.StatusServiceUnavailable)
 }

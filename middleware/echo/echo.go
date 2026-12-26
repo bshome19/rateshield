@@ -10,8 +10,8 @@ import (
 	labstackecho "github.com/labstack/echo/v4"
 )
 
-// EchoConfig holds the configuration for Echo rate limiting middleware.
-type EchoConfig struct {
+// Config holds the configuration for Echo rate limiting middleware.
+type Config struct {
 	// Limiter is the rate limiter instance. Required: a nil Limiter panics when the middleware is created.
 	Limiter rateshield.Limiter
 
@@ -20,8 +20,14 @@ type EchoConfig struct {
 	// If it returns an empty string, the client IP is used instead. Use Skip to exempt requests.
 	KeyExtractor func(c labstackecho.Context) string
 
-	// ErrorHandler is called when rate limit is exceeded.
-	ErrorHandler func(c labstackecho.Context, result *rateshield.Result) error
+	// DeniedHandler responds to requests over the limit. The rate limit and Retry-After headers
+	// are already set. Defaults to a JSON 429 response.
+	DeniedHandler func(c labstackecho.Context, result rateshield.Result) error
+
+	// StoreErrorHandler responds to requests blocked because the limiter's store failed. It requires
+	// FailStrategy: FailClosed, since FailOpen lets those requests through; creating the middleware
+	// panics otherwise. Defaults to a 503 response. To observe store errors, use rateshield.Hooks.
+	StoreErrorHandler func(c labstackecho.Context, err error) error
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
 	FailStrategy rateshield.FailStrategy
@@ -33,18 +39,25 @@ type EchoConfig struct {
 	Skipper func(c labstackecho.Context) bool
 }
 
-// Echo returns an Echo middleware for rate limiting. It panics if cfg.Limiter is nil.
-func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
+// New returns an Echo middleware for rate limiting.
+// It panics for a nil Limiter, or a StoreErrorHandler without FailClosed.
+func New(cfg Config) labstackecho.MiddlewareFunc {
 	if cfg.Limiter == nil {
 		panic("rateshield: rate limiting middleware requires a non-nil Limiter")
+	}
+	if cfg.StoreErrorHandler != nil && cfg.FailStrategy != rateshield.FailClosed {
+		panic("rateshield: StoreErrorHandler is only used with FailStrategy: rateshield.FailClosed")
 	}
 	if cfg.KeyExtractor == nil {
 		cfg.KeyExtractor = func(c labstackecho.Context) string {
 			return rateshield.KeyByIP(c.Request())
 		}
 	}
-	if cfg.ErrorHandler == nil {
-		cfg.ErrorHandler = defaultEchoErrorHandler
+	if cfg.DeniedHandler == nil {
+		cfg.DeniedHandler = defaultDeniedHandler
+	}
+	if cfg.StoreErrorHandler == nil {
+		cfg.StoreErrorHandler = defaultStoreErrorHandler
 	}
 	return func(next labstackecho.HandlerFunc) labstackecho.HandlerFunc {
 		return func(c labstackecho.Context) error {
@@ -60,7 +73,7 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 			result, err := cfg.Limiter.Allow(c.Request().Context(), key)
 			if err != nil {
 				if cfg.FailStrategy == rateshield.FailClosed {
-					return c.String(http.StatusInternalServerError, "rate limit store error")
+					return cfg.StoreErrorHandler(c, err)
 				}
 				return next(c)
 			}
@@ -70,8 +83,7 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 			if !result.Allowed {
 				var numBuf [20]byte
 				c.Response().Header().Set("Retry-After", string(strconv.AppendInt(numBuf[:0], middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter), 10)))
-				resCopy := result
-				return cfg.ErrorHandler(c, &resCopy)
+				return cfg.DeniedHandler(c, result)
 			}
 
 			return next(c)
@@ -79,7 +91,11 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 	}
 }
 
-func defaultEchoErrorHandler(c labstackecho.Context, result *rateshield.Result) error {
+func defaultStoreErrorHandler(c labstackecho.Context, _ error) error {
+	return c.String(http.StatusServiceUnavailable, "rate limit store error")
+}
+
+func defaultDeniedHandler(c labstackecho.Context, result rateshield.Result) error {
 	retryAfterSec := middleware.FormatDeniedRetryAfterSeconds(result.RetryAfter)
 	var bodyBuf [64]byte
 	body := append(bodyBuf[:0], `{"error":"rate limit exceeded","retry_after":`...)
@@ -88,47 +104,47 @@ func defaultEchoErrorHandler(c labstackecho.Context, result *rateshield.Result) 
 	return c.JSONBlob(http.StatusTooManyRequests, body)
 }
 
-// EchoSimple is a simplified Echo middleware that uses sensible defaults.
-func EchoSimple(limiter rateshield.Limiter) labstackecho.MiddlewareFunc {
-	return Echo(EchoConfig{
+// NewSimple is a simplified Echo middleware that uses sensible defaults.
+func NewSimple(limiter rateshield.Limiter) labstackecho.MiddlewareFunc {
+	return New(Config{
 		Limiter: limiter,
 	})
 }
 
-// EchoKeyByIP returns a spoof-resistant key extractor using direct RemoteAddr
+// KeyByIP returns a spoof-resistant key extractor using direct RemoteAddr
 // via rateshield.KeyByIP. Behind a reverse proxy, use rateshield.NewTrustedIPExtractor instead.
-func EchoKeyByIP() func(c labstackecho.Context) string {
+func KeyByIP() func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
 		return rateshield.KeyByIP(c.Request())
 	}
 }
 
-// EchoKeyByHeader returns a key extractor that uses a header value.
-func EchoKeyByHeader(header string) func(c labstackecho.Context) string {
+// KeyByHeader returns a key extractor that uses a header value.
+func KeyByHeader(header string) func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
 		return c.Request().Header.Get(header)
 	}
 }
 
-// EchoKeyByPath returns a key extractor using the HTTP method and Echo's route template (c.Path()).
-func EchoKeyByPath() func(c labstackecho.Context) string {
+// KeyByRoute returns a key extractor using the HTTP method and Echo's route template (c.Path()).
+func KeyByRoute() func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
 		return c.Request().Method + ":" + c.Path()
 	}
 }
 
-// EchoKeyByIPAndPath returns a key extractor combining direct RemoteAddr (via rateshield.KeyByIP),
+// KeyByIPAndRoute returns a key extractor combining direct RemoteAddr (via rateshield.KeyByIP),
 // HTTP method, and Echo's route template (c.Path()). Behind a reverse proxy, configure
 // rateshield.NewTrustedIPExtractor instead.
-func EchoKeyByIPAndPath() func(c labstackecho.Context) string {
+func KeyByIPAndRoute() func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
 		return rateshield.KeyByIP(c.Request()) + ":" + c.Request().Method + ":" + c.Path()
 	}
 }
 
-// EchoKeyByUserID returns a key extractor using user ID from header, falling back to
+// KeyByUserID returns a key extractor using user ID from header, falling back to
 // direct RemoteAddr (via rateshield.KeyByIP) when the header is absent.
-func EchoKeyByUserID(header string) func(c labstackecho.Context) string {
+func KeyByUserID(header string) func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
 		userID := c.Request().Header.Get(header)
 		if userID == "" {
@@ -138,8 +154,8 @@ func EchoKeyByUserID(header string) func(c labstackecho.Context) string {
 	}
 }
 
-// EchoKeyByParam returns a key extractor using a URL parameter.
-func EchoKeyByParam(param string) func(c labstackecho.Context) string {
+// KeyByParam returns a key extractor using a URL parameter.
+func KeyByParam(param string) func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
 		return c.Param(param)
 	}

@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	recho "github.com/bshome19/rateshield/middleware/echo"
 	"github.com/bshome19/rateshield/store"
 	"github.com/labstack/echo/v4"
@@ -26,7 +26,7 @@ func run() error {
 	memStore := store.NewMemory()
 
 	// Create limiter: 20 requests per minute
-	limiter, err := algorithms.NewSlidingWindow(algorithms.SlidingWindowConfig{
+	limiter, err := rateshield.NewSlidingWindowLog(rateshield.SlidingWindowLogConfig{
 		Limit:  20,
 		Window: time.Minute,
 		Store:  memStore,
@@ -43,9 +43,9 @@ func run() error {
 	e.HidePort = true
 
 	// Apply global rate limiting
-	e.Use(recho.Echo(recho.EchoConfig{
+	e.Use(recho.New(recho.Config{
 		Limiter:      limiter,
-		KeyExtractor: recho.EchoKeyByIP(),
+		KeyExtractor: recho.KeyByIP(),
 		Skipper: func(c echo.Context) bool {
 			return c.Path() == "/health"
 		},
@@ -65,7 +65,7 @@ func run() error {
 	})
 
 	// API group with per-user rate limiting
-	apiLimiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	apiLimiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
 		Rate:     5,
 		Capacity: 10,
 		Store:    memStore,
@@ -75,9 +75,9 @@ func run() error {
 	}
 
 	api := e.Group("/api")
-	api.Use(recho.Echo(recho.EchoConfig{
+	api.Use(recho.New(recho.Config{
 		Limiter:      apiLimiter,
-		KeyExtractor: recho.EchoKeyByUserID("X-User-ID"),
+		KeyExtractor: recho.KeyByUserID("X-User-ID"),
 	}))
 
 	api.GET("/profile", func(c echo.Context) error {

@@ -9,14 +9,13 @@ import (
 	"time"
 
 	"github.com/bshome19/rateshield"
-	"github.com/bshome19/rateshield/algorithms"
 	"github.com/bshome19/rateshield/store"
 )
 
 func createTestLimiter(t *testing.T, capacity int64) (rateshield.Limiter, *store.Memory) {
 	memStore := store.NewMemory()
 
-	limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	limiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
 		Rate:     10,
 		Capacity: capacity,
 		Store:    memStore,
@@ -268,7 +267,7 @@ func TestStdlib_CustomKeyExtractor(t *testing.T) {
 	}
 }
 
-func TestStdlib_CustomErrorHandler(t *testing.T) {
+func TestStdlib_CustomDeniedHandler(t *testing.T) {
 	limiter, memStore := createTestLimiter(t, 1)
 	defer func() { _ = memStore.Close() }()
 
@@ -284,7 +283,7 @@ func TestStdlib_CustomErrorHandler(t *testing.T) {
 
 	middleware := Stdlib(Config{
 		Limiter: limiter,
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, result *rateshield.Result) {
+		DeniedHandler: func(w http.ResponseWriter, r *http.Request, result rateshield.Result) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Custom-Header", "custom-value")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -298,7 +297,7 @@ func TestStdlib_CustomErrorHandler(t *testing.T) {
 	rr := httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
 
-	// Second request (should use custom error handler)
+	// Second request (should use the custom denied handler)
 	rr = httptest.NewRecorder()
 	middleware(handler).ServeHTTP(rr, req)
 
@@ -315,7 +314,7 @@ func TestStdlib_CustomErrorHandler(t *testing.T) {
 	_ = json.NewDecoder(rr.Body).Decode(&response)
 
 	if response["custom"] != true {
-		t.Error("Custom error handler not called")
+		t.Error("Custom denied handler not called")
 	}
 }
 
@@ -496,8 +495,8 @@ func TestConfig_Defaults(t *testing.T) {
 	if cfg.KeyExtractor != nil {
 		t.Error("KeyExtractor should be nil by default")
 	}
-	if cfg.ErrorHandler != nil {
-		t.Error("ErrorHandler should be nil by default")
+	if cfg.DeniedHandler != nil {
+		t.Error("DeniedHandler should be nil by default")
 	}
 	if cfg.Skip != nil {
 		t.Error("Skip should be nil by default")
@@ -525,15 +524,15 @@ func TestSetRateLimitHeaders(t *testing.T) {
 	}
 }
 
-func TestDefaultErrorHandler(t *testing.T) {
-	result := &rateshield.Result{
+func TestDefaultDeniedHandler(t *testing.T) {
+	result := rateshield.Result{
 		RetryAfter: 30 * time.Second,
 	}
 
 	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
 	rr := httptest.NewRecorder()
 
-	DefaultErrorHandler(rr, req, result)
+	DefaultDeniedHandler(rr, req, result)
 
 	if rr.Code != http.StatusTooManyRequests {
 		t.Errorf("Expected 429, got %d", rr.Code)
@@ -586,7 +585,7 @@ func TestFormatDeniedRetryAfterSeconds_ClampsZeroToOne(t *testing.T) {
 func TestDefaultErrorHandler_NilResult(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
-	DefaultErrorHandler(rr, req, nil)
+	DefaultErrorHandler(rr, req, nil) //nolint:staticcheck // covers the deprecated name
 	if rr.Code != http.StatusTooManyRequests {
 		t.Errorf("expected status 429 for nil result, got %d", rr.Code)
 	}

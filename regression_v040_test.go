@@ -50,7 +50,7 @@ func TestNew_RejectsOptionsUnusedByAlgorithm(t *testing.T) {
 		{"token bucket with limit", []Option{WithLimit(100), WithAlgorithm(TokenBucketAlgorithm)}},
 		{"fixed window with rate", []Option{WithAlgorithm(FixedWindowAlgorithm), WithRate(5)}},
 		{"sliding counter with capacity", []Option{WithAlgorithm(SlidingWindowCounterAlgorithm), WithCapacity(5)}},
-		{"sliding log with rate", []Option{WithAlgorithm(SlidingWindowAlgorithm), WithRate(5)}},
+		{"sliding log with rate", []Option{WithAlgorithm(SlidingWindowLogAlgorithm), WithRate(5)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestNew_InvalidConfigKeepsCallerStoreOpen(t *testing.T) {
 
 // Named limiters sharing a store must keep separate quotas for the same key.
 func TestWithName_IsolatesLimitersSharingStore(t *testing.T) {
-	for _, alg := range []Algorithm{TokenBucketAlgorithm, FixedWindowAlgorithm, SlidingWindowAlgorithm, SlidingWindowCounterAlgorithm} {
+	for _, alg := range []Algorithm{TokenBucketAlgorithm, FixedWindowAlgorithm, SlidingWindowLogAlgorithm, SlidingWindowCounterAlgorithm} {
 		mem := store.NewMemory()
 		defer func() { _ = mem.Close() }()
 		build := func(name string, limit int64) Limiter {

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/middleware"
 	rchi "github.com/bshome19/rateshield/middleware/chi"
 	"github.com/bshome19/rateshield/store"
@@ -18,14 +18,14 @@ func TestChiMiddleware(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, _ := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{
+	limiter, _ := rateshield.NewFixedWindow(rateshield.FixedWindowConfig{
 		Limit:  2,
 		Window: time.Minute,
 		Store:  memStore,
 	})
 
 	r := chiv5.NewRouter()
-	r.Use(rchi.ChiSimple(limiter))
+	r.Use(rchi.NewSimple(limiter))
 	r.Get("/test", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
@@ -57,8 +57,9 @@ func TestChiMiddleware(t *testing.T) {
 	}
 }
 
+//nolint:staticcheck // covers the deprecated options
 func TestChiKeyExtractorsAndOptions(t *testing.T) {
-	paramExtractor := rchi.ChiKeyByURLParam("user_id")
+	paramExtractor := rchi.KeyByURLParam("user_id")
 	// Query parameter fallback is disabled by default to prevent cache-busting bypasses.
 	qReq := httptest.NewRequestWithContext(t.Context(), "GET", "/users?user_id=spoof", nil)
 	if got := paramExtractor(qReq); got != "" {
@@ -67,7 +68,7 @@ func TestChiKeyExtractorsAndOptions(t *testing.T) {
 
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
-	limiter, _ := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{
+	limiter, _ := rateshield.NewFixedWindow(rateshield.FixedWindowConfig{
 		Limit:  10,
 		Window: time.Minute,
 		Store:  memStore,
@@ -124,12 +125,12 @@ func TestChiKeyByURLParam_Placement(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			memStore := store.NewMemory()
 			defer func() { _ = memStore.Close() }()
-			limiter, err := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{Limit: 1, Window: 24 * time.Hour, Store: memStore})
+			limiter, err := rateshield.NewFixedWindow(rateshield.FixedWindowConfig{Limit: 1, Window: 24 * time.Hour, Store: memStore})
 			if err != nil {
 				t.Fatalf("NewFixedWindow: %v", err)
 			}
 			r := chiv5.NewRouter()
-			tt.route(r, rchi.Chi(rchi.ChiConfig{Limiter: limiter, KeyExtractor: rchi.ChiKeyByURLParam("id")}))
+			tt.route(r, rchi.New(rchi.Config{Limiter: limiter, KeyExtractor: rchi.KeyByURLParam("id")}))
 			for _, step := range []struct {
 				path string
 				want int

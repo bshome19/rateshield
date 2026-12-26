@@ -6,7 +6,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/store"
 )
 
@@ -18,7 +18,7 @@ func main() {
 	memStore := store.NewMemory()
 
 	// Create a token bucket limiter: 5 requests/second, burst of 10
-	limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	limiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
 		Rate:     5,
 		Capacity: 10,
 		Store:    memStore,

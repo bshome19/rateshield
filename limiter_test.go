@@ -371,7 +371,7 @@ func TestLimiters_RejectInvalidCostAndNegativeTTL(t *testing.T) {
 	}
 	limiters = append(limiters, swc)
 
-	swl, err := New(WithAlgorithm(SlidingWindowAlgorithm), WithLimit(10), WithWindow(time.Minute))
+	swl, err := New(WithAlgorithm(SlidingWindowLogAlgorithm), WithLimit(10), WithWindow(time.Minute))
 	if err != nil {
 		t.Fatalf("New SlidingWindow: %v", err)
 	}
@@ -579,13 +579,13 @@ func TestLimiters_RejectNaNInfRateAndWindowOverflow(t *testing.T) {
 	if err != nil || swc.ttl != math.MaxInt64 {
 		t.Fatalf("SlidingWindowCounter huge window: ttl=%v err=%v", swc.ttl, err)
 	}
-	sw, err := NewSlidingWindow(SlidingWindowConfig{Limit: 5, Window: hugeWindow, Store: mem})
+	sw, err := NewSlidingWindowLog(SlidingWindowLogConfig{Limit: 5, Window: hugeWindow, Store: mem})
 	if err != nil || sw.ttl != math.MaxInt64 {
 		t.Fatalf("SlidingWindow huge window: ttl=%v err=%v", sw.ttl, err)
 	}
 
 	// Dynamic PolicyResolver expanding Window with p.TTL == 0 must raise ttl >= resolved window.
-	dynSW, err := NewSlidingWindow(SlidingWindowConfig{
+	dynSW, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  2,
 		Window: 10 * time.Millisecond,
 		TTL:    20 * time.Millisecond,
@@ -598,7 +598,7 @@ func TestLimiters_RejectNaNInfRateAndWindowOverflow(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("NewSlidingWindow dynamic: %v", err)
+		t.Fatalf("NewSlidingWindowLog dynamic: %v", err)
 	}
 	if res, err := dynSW.Allow(ctx, "long"); err != nil || !res.Allowed {
 		t.Fatalf("first long window req: res=%+v err=%v", res, err)
