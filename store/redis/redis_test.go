@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -35,41 +36,39 @@ func createTestRedisStore(t *testing.T) (*Redis, *miniredis.Miniredis) {
 	return redisStore, mr
 }
 
-func TestRedisStore_BasicOperations(t *testing.T) {
+func TestRedisStore_Reset(t *testing.T) {
 	s, mr := createTestRedisStore(t)
 	defer func() { _ = s.Close() }()
 	defer mr.Close()
 
-	ctx := context.Background()
-	key := "user1"
-
-	// Set & Get
-	st := &store.State{Tokens: 10, LastUpdate: time.Now(), Count: 5}
-	if err := s.Set(ctx, key, st, time.Hour); err != nil {
-		t.Fatalf("Set failed: %v", err)
+	req := store.WindowRequest{Key: "user1", Limit: 1, Window: 24 * time.Hour, Cost: 1}
+	for i, want := range []bool{true, false} {
+		if res, err := s.AllowFixedWindow(t.Context(), req); err != nil || res.Allowed != want {
+			t.Fatalf("request %d: res=%+v err=%v, want allowed=%v", i+1, res, err, want)
+		}
 	}
-
-	got, err := s.Get(ctx, key)
-	if err != nil {
-		t.Fatalf("Get failed: %v", err)
-	}
-	if got.Count != 5 {
-		t.Errorf("Expected count 5, got %d", got.Count)
-	}
-
-	// Increment on fresh key
-	incrKey := "user_incr"
-	cnt, err := s.Increment(ctx, incrKey, time.Hour)
-	if err != nil {
-		t.Fatalf("Increment failed: %v", err)
-	}
-	if cnt != 1 {
-		t.Errorf("Expected count 1, got %d", cnt)
-	}
-
-	// Reset
-	if err := s.Reset(ctx, key); err != nil {
+	if err := s.Reset(t.Context(), "user1"); err != nil {
 		t.Fatalf("Reset failed: %v", err)
+	}
+	if res, err := s.AllowFixedWindow(t.Context(), req); err != nil || !res.Allowed {
+		t.Fatalf("after Reset: res=%+v err=%v, want allowed", res, err)
+	}
+}
+
+func TestRedisStore_RejectsCostBelowOne(t *testing.T) {
+	s, mr := createTestRedisStore(t)
+	defer func() { _ = s.Close() }()
+	defer mr.Close()
+
+	for _, alg := range realAlgorithms {
+		for _, cost := range []int64{0, -1} {
+			if res, err := alg.allow(t.Context(), s, "k", 5, time.Minute, cost); !errors.Is(err, store.ErrInvalidCost) || res.Allowed {
+				t.Errorf("%s cost %d: res=%+v err=%v, want ErrInvalidCost", alg.name, cost, res, err)
+			}
+		}
+	}
+	if keys := mr.Keys(); len(keys) != 0 {
+		t.Errorf("rejected requests wrote %q", keys)
 	}
 }
 
@@ -81,7 +80,7 @@ func TestRedisStore_AtomicAlgorithms(t *testing.T) {
 	ctx := context.Background()
 
 	// Token Bucket
-	tbRes, err := s.AllowTokenBucket(ctx, "tb_key", 10.0, 5, 1, time.Minute)
+	tbRes, err := s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: "tb_key", Rate: 10.0, Capacity: 5, Cost: 1, TTL: time.Minute})
 	if err != nil {
 		t.Fatalf("AllowTokenBucket failed: %v", err)
 	}
@@ -90,7 +89,7 @@ func TestRedisStore_AtomicAlgorithms(t *testing.T) {
 	}
 
 	// Fixed Window
-	fwRes, err := s.AllowFixedWindow(ctx, "fw_key", 5, time.Minute, 1, time.Minute)
+	fwRes, err := s.AllowFixedWindow(ctx, store.WindowRequest{Key: "fw_key", Limit: 5, Window: time.Minute, Cost: 1, TTL: time.Minute})
 	if err != nil {
 		t.Fatalf("AllowFixedWindow failed: %v", err)
 	}
@@ -99,7 +98,7 @@ func TestRedisStore_AtomicAlgorithms(t *testing.T) {
 	}
 
 	// Sliding Window Counter
-	swcRes, err := s.AllowSlidingWindowCounter(ctx, "swc_key", 5, time.Minute, 1, time.Minute)
+	swcRes, err := s.AllowSlidingWindowCounter(ctx, store.WindowRequest{Key: "swc_key", Limit: 5, Window: time.Minute, Cost: 1, TTL: time.Minute})
 	if err != nil {
 		t.Fatalf("AllowSlidingWindowCounter failed: %v", err)
 	}
@@ -108,14 +107,14 @@ func TestRedisStore_AtomicAlgorithms(t *testing.T) {
 	}
 
 	// Sliding Window Log with n > 1 (verifies batched INCRBY sequence generation)
-	swlRes, err := s.AllowSlidingWindowLog(ctx, "swl_key", 5, time.Minute, 3, time.Minute)
+	swlRes, err := s.AllowSlidingWindowLog(ctx, store.WindowRequest{Key: "swl_key", Limit: 5, Window: time.Minute, Cost: 3, TTL: time.Minute})
 	if err != nil {
 		t.Fatalf("AllowSlidingWindowLog failed: %v", err)
 	}
 	if !swlRes.Allowed || swlRes.Remaining != 2 {
 		t.Errorf("Expected sliding window log allowed with remaining=2, got %+v", swlRes)
 	}
-	swlDenied, err := s.AllowSlidingWindowLog(ctx, "swl_key", 5, time.Minute, 3, time.Minute)
+	swlDenied, err := s.AllowSlidingWindowLog(ctx, store.WindowRequest{Key: "swl_key", Limit: 5, Window: time.Minute, Cost: 3, TTL: time.Minute})
 	if err != nil || swlDenied.Allowed {
 		t.Errorf("Expected second swl request denied, got res=%+v err=%v", swlDenied, err)
 	}
@@ -144,7 +143,7 @@ func TestRedisStore_ClusterHashTagsAndCollisionSafety(t *testing.T) {
 	}
 
 	// Verify auxiliary keys share the exact same hash tag
-	if _, err := s.AllowSlidingWindowCounter(ctx, "tenant-a", 5, time.Minute, 1, time.Minute); err != nil {
+	if _, err := s.AllowSlidingWindowCounter(ctx, store.WindowRequest{Key: "tenant-a", Limit: 5, Window: time.Minute, Cost: 1, TTL: time.Minute}); err != nil {
 		t.Fatalf("AllowSlidingWindowCounter: %v", err)
 	}
 	for _, k := range mr.Keys() {
@@ -154,7 +153,7 @@ func TestRedisStore_ClusterHashTagsAndCollisionSafety(t *testing.T) {
 	}
 
 	// Reset with glob metacharacters in key must only delete that key's auxiliary keys
-	if _, err := s.AllowFixedWindow(ctx, "user:*", 5, time.Minute, 1, time.Minute); err != nil {
+	if _, err := s.AllowFixedWindow(ctx, store.WindowRequest{Key: "user:*", Limit: 5, Window: time.Minute, Cost: 1, TTL: time.Minute}); err != nil {
 		t.Fatalf("AllowFixedWindow glob key: %v", err)
 	}
 	if err := s.Reset(ctx, "user:*"); err != nil {
@@ -180,18 +179,18 @@ func TestRedisStore_UsesAuthoritativeRedisTime(t *testing.T) {
 
 	ctx := context.Background()
 	// Exhaust a 1-request/10s fixed window at Redis time t=10s.
-	res, err := s.AllowFixedWindow(ctx, "clock-skew", 1, 10*time.Second, 1, 20*time.Second)
+	res, err := s.AllowFixedWindow(ctx, store.WindowRequest{Key: "clock-skew", Limit: 1, Window: 10 * time.Second, Cost: 1, TTL: 20 * time.Second})
 	if err != nil || !res.Allowed {
 		t.Fatalf("expected first request allowed, got res=%+v err=%v", res, err)
 	}
-	res, err = s.AllowFixedWindow(ctx, "clock-skew", 1, 10*time.Second, 1, 20*time.Second)
+	res, err = s.AllowFixedWindow(ctx, store.WindowRequest{Key: "clock-skew", Limit: 1, Window: 10 * time.Second, Cost: 1, TTL: 20 * time.Second})
 	if err != nil || res.Allowed {
 		t.Fatalf("expected second request denied, got res=%+v err=%v", res, err)
 	}
 
 	// Advance Redis TIME into the next window (client clock does not change).
 	mr.SetTime(base.Add(12 * time.Second))
-	res, err = s.AllowFixedWindow(ctx, "clock-skew", 1, 10*time.Second, 1, 20*time.Second)
+	res, err = s.AllowFixedWindow(ctx, store.WindowRequest{Key: "clock-skew", Limit: 1, Window: 10 * time.Second, Cost: 1, TTL: 20 * time.Second})
 	if err != nil || !res.Allowed {
 		t.Fatalf("expected request allowed after Redis TIME crossed window boundary, got res=%+v err=%v", res, err)
 	}
@@ -205,7 +204,7 @@ func TestRedisStore_RespectsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := s.AllowTokenBucket(ctx, "k", 10, 10, 1, time.Minute); err == nil {
+	if _, err := s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: "k", Rate: 10, Capacity: 10, Cost: 1, TTL: time.Minute}); err == nil {
 		t.Fatalf("expected canceled context error")
 	}
 }
@@ -259,20 +258,15 @@ func TestRedisStore_HardeningRegressions(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Set rejects nil state.
-	if err := s.Set(ctx, "k", nil, time.Minute); err == nil {
-		t.Errorf("expected error for nil state in Set")
-	}
-
 	// TokenBucket rejects NaN / Inf rates.
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
-		if _, err := s.AllowTokenBucket(ctx, "badrate", bad, 5, 1, time.Minute); err == nil {
+		if _, err := s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: "badrate", Rate: bad, Capacity: 5, Cost: 1, TTL: time.Minute}); err == nil {
 			t.Errorf("expected error for invalid token bucket rate %v", bad)
 		}
 	}
 
 	// FixedWindow with requested > limit must NOT create zombie keys or overflow INCRBY.
-	res, err := s.AllowFixedWindow(ctx, "fw_huge", 5, time.Minute, math.MaxInt64, time.Minute)
+	res, err := s.AllowFixedWindow(ctx, store.WindowRequest{Key: "fw_huge", Limit: 5, Window: time.Minute, Cost: math.MaxInt64, TTL: time.Minute})
 	if err != nil || res.Allowed {
 		t.Fatalf("expected MaxInt64 cost denied cleanly without error, got res=%+v err=%v", res, err)
 	}
@@ -284,12 +278,12 @@ func TestRedisStore_HardeningRegressions(t *testing.T) {
 
 	// TokenBucket denied without refill must not extend TTL.
 	mr.SetTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	if res, err := s.AllowTokenBucket(ctx, "tb_nottl", 1, 1, 1, 30*time.Second); err != nil || !res.Allowed {
+	if res, err := s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: "tb_nottl", Rate: 1, Capacity: 1, Cost: 1, TTL: 30 * time.Second}); err != nil || !res.Allowed {
 		t.Fatalf("tb_nottl seed failed: res=%+v err=%v", res, err)
 	}
 	mr.FastForward(100 * time.Millisecond) // not enough to refill; wait — check no TTL extension below:
 	initialTTL := mr.TTL(s.baseKey("tb_nottl"))
-	if res, err := s.AllowTokenBucket(ctx, "tb_nottl", 1, 1, 1, 10*time.Minute); err != nil || res.Allowed {
+	if res, err := s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: "tb_nottl", Rate: 1, Capacity: 1, Cost: 1, TTL: 10 * time.Minute}); err != nil || res.Allowed {
 		t.Fatalf("expected second tb_nottl denied, got res=%+v err=%v", res, err)
 	}
 	afterTTL := mr.TTL(s.baseKey("tb_nottl"))
@@ -308,10 +302,10 @@ func TestRedisStore_HardeningRegressions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New braced prefix: %v", err)
 	}
-	if _, err := bracedStore.AllowFixedWindow(ctx, "user", 5, time.Minute, 1, time.Minute); err != nil {
+	if _, err := bracedStore.AllowFixedWindow(ctx, store.WindowRequest{Key: "user", Limit: 5, Window: time.Minute, Cost: 1, TTL: time.Minute}); err != nil {
 		t.Fatalf("AllowFixedWindow user: %v", err)
 	}
-	if _, err := bracedStore.AllowFixedWindow(ctx, "user:other", 5, time.Minute, 1, time.Minute); err != nil {
+	if _, err := bracedStore.AllowFixedWindow(ctx, store.WindowRequest{Key: "user:other", Limit: 5, Window: time.Minute, Cost: 1, TTL: time.Minute}); err != nil {
 		t.Fatalf("AllowFixedWindow user:other: %v", err)
 	}
 	if err := bracedStore.Reset(ctx, "user"); err != nil {
@@ -338,10 +332,10 @@ func TestRedisStore_SlidingWindowLog_MaxInt64(t *testing.T) {
 
 	ctx := context.Background()
 	// Seed one entry, then request math.MaxInt64: must NOT pass scientific notation to ZRANGE.
-	if res, err := s.AllowSlidingWindowLog(ctx, "swl_max", 5, time.Minute, 1, time.Minute); err != nil || !res.Allowed {
+	if res, err := s.AllowSlidingWindowLog(ctx, store.WindowRequest{Key: "swl_max", Limit: 5, Window: time.Minute, Cost: 1, TTL: time.Minute}); err != nil || !res.Allowed {
 		t.Fatalf("seed AllowSlidingWindowLog failed: res=%+v err=%v", res, err)
 	}
-	res, err := s.AllowSlidingWindowLog(ctx, "swl_max", 5, time.Minute, math.MaxInt64, time.Minute)
+	res, err := s.AllowSlidingWindowLog(ctx, store.WindowRequest{Key: "swl_max", Limit: 5, Window: time.Minute, Cost: math.MaxInt64, TTL: time.Minute})
 	if err != nil {
 		t.Fatalf("AllowSlidingWindowLog(MaxInt64) returned unexpected error: %v", err)
 	}
@@ -360,12 +354,12 @@ func TestRedisStore_TokenBucket_TinyRate(t *testing.T) {
 
 	ctx := context.Background()
 	const tinyRate = 1e-12
-	if res, err := s.AllowTokenBucket(ctx, "tb_tiny", tinyRate, 1, 1, time.Minute); err != nil || !res.Allowed {
+	if res, err := s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: "tb_tiny", Rate: tinyRate, Capacity: 1, Cost: 1, TTL: time.Minute}); err != nil || !res.Allowed {
 		t.Fatalf("seed AllowTokenBucket(tinyRate) failed: res=%+v err=%v", res, err)
 	}
 
 	before := time.Now()
-	res, err := s.AllowTokenBucket(ctx, "tb_tiny", tinyRate, 1, 1, time.Minute)
+	res, err := s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: "tb_tiny", Rate: tinyRate, Capacity: 1, Cost: 1, TTL: time.Minute})
 	if err != nil {
 		t.Fatalf("AllowTokenBucket(tinyRate) returned unexpected error: %v", err)
 	}
@@ -413,7 +407,7 @@ func TestRedisStore_SlidingWindowCounterRetryAfterIsExact(t *testing.T) {
 			allow := func(at time.Time, n int64) store.EvalResult {
 				t.Helper()
 				mr.SetTime(at)
-				res, err := s.AllowSlidingWindowCounter(ctx, "k", 10, window, n, 0)
+				res, err := s.AllowSlidingWindowCounter(ctx, store.WindowRequest{Key: "k", Limit: 10, Window: window, Cost: n})
 				if err != nil {
 					t.Fatalf("AllowSlidingWindowCounter: %v", err)
 				}

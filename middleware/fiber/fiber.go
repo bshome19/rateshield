@@ -57,7 +57,7 @@ func Fiber(cfg FiberConfig) gofiber.Handler {
 		}
 
 		// Fiber reuses the memory behind strings such as c.Get(), but stores and hooks may keep the key.
-		result, err := middleware.AllowRequest(c.UserContext(), cfg.Limiter, strings.Clone(key))
+		result, err := cfg.Limiter.Allow(c.UserContext(), strings.Clone(key))
 		if err != nil {
 			if cfg.FailStrategy == rateshield.FailClosed {
 				return c.Status(gofiber.StatusInternalServerError).SendString("rate limit store error")

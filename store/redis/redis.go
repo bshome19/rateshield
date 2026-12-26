@@ -5,7 +5,6 @@ package redis
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -389,64 +388,6 @@ func clampDurationMs(d time.Duration, fallbackMs int64) int64 {
 	return ms
 }
 
-// Get retrieves the state for a key.
-func (r *Redis) Get(ctx context.Context, key string) (*store.State, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	data, err := r.client.Get(ctx, r.baseKey(key)).Bytes()
-	if errors.Is(err, goredis.Nil) {
-		return &store.State{
-			Requests: make([]time.Time, 0),
-		}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	var state store.State
-	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, err
-	}
-
-	return &state, nil
-}
-
-// Set saves the state for a key with a TTL.
-func (r *Redis) Set(ctx context.Context, key string, state *store.State, ttl time.Duration) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if state == nil {
-		return errors.New("state must not be nil")
-	}
-	data, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-
-	return r.client.Set(ctx, r.baseKey(key), data, ttl).Err()
-}
-
-// Increment atomically increments the count for a key.
-func (r *Redis) Increment(ctx context.Context, key string, ttl time.Duration) (int64, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	fullKey := r.baseKey(key)
-
-	pipe := r.client.Pipeline()
-	incr := pipe.Incr(ctx, fullKey)
-	pipe.Expire(ctx, fullKey, ttl)
-
-	_, err := pipe.Exec(ctx)
-	if err != nil {
-		return 0, err
-	}
-
-	return incr.Val(), nil
-}
-
 func scanMatching(ctx context.Context, client goredis.UniversalClient, pattern string) ([]string, error) {
 	var collected []string
 	var cursor uint64
@@ -593,10 +534,14 @@ func parseEvalResult(raw any, now time.Time) (store.EvalResult, error) {
 }
 
 // AllowTokenBucket performs an atomic token bucket check in Redis using Lua script and Redis TIME.
-func (r *Redis) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (store.EvalResult, error) {
+func (r *Redis) AllowTokenBucket(ctx context.Context, req store.TokenBucketRequest) (store.EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return store.EvalResult{}, err
 	}
+	if req.Cost < 1 {
+		return store.EvalResult{}, store.ErrInvalidCost
+	}
+	key, rate, capacity, n, ttl := req.Key, req.Rate, req.Capacity, req.Cost, req.TTL
 	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		return store.EvalResult{}, errors.New("token bucket rate must be finite and positive")
 	}
@@ -613,10 +558,14 @@ func (r *Redis) AllowTokenBucket(ctx context.Context, key string, rate float64, 
 }
 
 // AllowFixedWindow performs an atomic fixed window check in Redis using Lua script and Redis TIME.
-func (r *Redis) AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+func (r *Redis) AllowFixedWindow(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return store.EvalResult{}, err
 	}
+	if req.Cost < 1 {
+		return store.EvalResult{}, store.ErrInvalidCost
+	}
+	key, limit, window, n, ttl := req.Key, req.Limit, req.Window, req.Cost, req.TTL
 	now := time.Now()
 	windowMs := clampDurationMs(window, 1)
 	ttlMs := clampDurationMs(ttl, windowMs*2)
@@ -631,10 +580,14 @@ func (r *Redis) AllowFixedWindow(ctx context.Context, key string, limit int64, w
 }
 
 // AllowSlidingWindowCounter performs an atomic sliding window counter check in Redis using Lua script and Redis TIME.
-func (r *Redis) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+func (r *Redis) AllowSlidingWindowCounter(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return store.EvalResult{}, err
 	}
+	if req.Cost < 1 {
+		return store.EvalResult{}, store.ErrInvalidCost
+	}
+	key, limit, window, n, ttl := req.Key, req.Limit, req.Window, req.Cost, req.TTL
 	now := time.Now()
 	windowMs := clampDurationMs(window, 1)
 	ttlMs := clampDurationMs(ttl, windowMs*2)
@@ -649,10 +602,14 @@ func (r *Redis) AllowSlidingWindowCounter(ctx context.Context, key string, limit
 }
 
 // AllowSlidingWindowLog performs an atomic sliding window log check in Redis using Lua script and Redis TIME.
-func (r *Redis) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+func (r *Redis) AllowSlidingWindowLog(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	if err := ctx.Err(); err != nil {
 		return store.EvalResult{}, err
 	}
+	if req.Cost < 1 {
+		return store.EvalResult{}, store.ErrInvalidCost
+	}
+	key, limit, window, n, ttl := req.Key, req.Limit, req.Window, req.Cost, req.TTL
 	now := time.Now()
 	windowMs := clampDurationMs(window, 1)
 	ttlMs := clampDurationMs(ttl, windowMs*2)

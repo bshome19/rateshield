@@ -1,6 +1,7 @@
 package rateshield
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"testing"
@@ -14,7 +15,7 @@ func TestTokenBucket_ShortTTLDoesNotRefillBucketEarly(t *testing.T) {
 	mem := store.NewMemory()
 	defer func() { _ = mem.Close() }()
 
-	policy := func(key string) (Policy, bool) {
+	policy := func(_ context.Context, key string) (Policy, bool) {
 		if key == "policy" {
 			return Policy{Rate: 0.01, Capacity: 5, TTL: 10 * time.Millisecond}, true
 		}
@@ -142,8 +143,8 @@ func TestWithName_HooksAndResolverSeeOriginalKey(t *testing.T) {
 	var seen []string
 	lim, err := New(
 		WithName("api"),
-		WithHooks(HookFuncs{OnAllowFunc: func(key string, _ Result) { seen = append(seen, key) }}),
-		WithPolicyResolver(func(key string) (Policy, bool) {
+		WithHooks(Hooks{OnAllow: func(_ context.Context, key string, _ Result) { seen = append(seen, key) }}),
+		WithPolicyResolver(func(_ context.Context, key string) (Policy, bool) {
 			seen = append(seen, key)
 			return Policy{}, false
 		}),

@@ -1,6 +1,7 @@
 package rateshield
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -36,8 +37,8 @@ func TestPolicyResolver_InvalidPolicyKeepsConfiguredLimit(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				var hookErrs []error
 				lim, err := New(append(quota(alg, 2),
-					WithPolicyResolver(func(string) (Policy, bool) { return policy, true }),
-					WithHooks(HookFuncs{OnErrorFunc: func(key string, err error) {
+					WithPolicyResolver(func(context.Context, string) (Policy, bool) { return policy, true }),
+					WithHooks(Hooks{OnError: func(_ context.Context, key string, err error) {
 						if key != "tenant" {
 							t.Errorf("OnError key = %q, want tenant", key)
 						}
