@@ -3,7 +3,7 @@ module github.com/bshome19/rateshield/examples
 go 1.26.0
 
 require (
-	github.com/bshome19/rateshield v0.6.0
+	github.com/bshome19/rateshield v0.6.1
 	github.com/bshome19/rateshield/middleware/chi v0.0.0
 	github.com/bshome19/rateshield/middleware/echo v0.0.0
 	github.com/bshome19/rateshield/middleware/fiber v0.0.0

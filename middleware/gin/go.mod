@@ -3,7 +3,7 @@ module github.com/bshome19/rateshield/middleware/gin
 go 1.26.0
 
 require (
-	github.com/bshome19/rateshield v0.6.0
+	github.com/bshome19/rateshield v0.6.1
 	github.com/gin-gonic/gin v1.12.0
 )
 
