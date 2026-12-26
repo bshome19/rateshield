@@ -5,7 +5,7 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-26
 
 ### Security
 - **Token bucket limit bypass:** state was dropped after `TTL` (default 1 hour) even when the bucket needed longer to refill, so clients could regain a full burst early. A 100/day bucket allowed about 2,000 requests in 20 hours to a client bursting every 61 minutes. Affects v0.1.0 to v0.3.0 when `Capacity / Rate` exceeds `TTL`. The TTL is now raised to cover a full refill, including for scaled `FallbackStore` buckets, so long-refill keys stay in storage longer. Upgrading the root module fixes both the memory and Redis stores.
@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `store.Memory` keeps separate state per algorithm for the same key, matching Redis. `MaxEntries` counts each algorithm's entry separately, and `Get` / `Set` / `Increment` no longer see or modify limiter state.
 
 ### Fixed
-- Sliding window counter `RetryAfter` (memory and Redis) is now the earliest time the same request can succeed. It previously reported the end of the window, which could be too short or too long.
+- Sliding window counter `RetryAfter` (memory and Redis) is now the earliest time the same request can succeed. It previously reported the end of the window, which could be too short or too long. Redis users also need `store/redis` v0.4.0 for this fix.
 - `New` no longer leaks a cleanup goroutine when the configuration is invalid.
 
 ## [0.3.0] - 2026-12-23
