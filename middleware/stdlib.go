@@ -48,7 +48,7 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			SetRateLimitHeadersValue(w, result)
+			SetRateLimitHeaders(w, result)
 
 			if !result.Allowed {
 				var numBuf [20]byte

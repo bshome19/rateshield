@@ -19,13 +19,13 @@ A high-performance, distributed, zero-allocation rate limiting library for Go.
 - 🎯 **Multiple Rate Limiting Algorithms** — Token Bucket, Sliding Window Counter, Fixed Window Counter, and Sliding Window Log, with weighted cost (`AllowN`) and dynamic per-key/per-tenant quotas (`PolicyResolver`).
 - 🧮 **Several Limits per Request** — Combine limits such as 10 per second and 1,000 per day with `NewMulti`.
 - 🔌 **First-Class HTTP Middleware** — Adapters for `net/http`, **Gin**, **Fiber**, **Echo**, and **Chi**.
-- 📊 **Observability Hooks & IETF Headers** — Optional `Hooks` callbacks (`OnAllow`, `OnDeny`, `OnError`) that receive the request context, `FallbackConfig` callbacks for failover, plus legacy `X-RateLimit-*` and modern IETF `RateLimit-*` headers.
+- 📊 **Observability Hooks & Rate Limit Headers** — Optional `Hooks` callbacks (`OnAllow`, `OnDeny`, `OnError`) that receive the request context, `FallbackConfig` callbacks for failover, plus `X-RateLimit-*` headers and the `RateLimit-*` names from an early IETF draft.
 
 ---
 
 ## ⚡ Performance Benchmarks
 
-Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -bench=. -benchmem ./algorithms`):
+Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -run='^$' -bench=. -benchmem .`):
 
 ### Zero-Allocation High-Throughput Engine (`Allow` / `AllowN`)
 | Benchmark | Execution Speed | Memory (B/op) | Allocations | Complexity |
@@ -38,7 +38,7 @@ Tested on **12th Gen Intel(R) Core(TM) i5-12450H** (`go test -bench=. -benchmem 
 
 > **Note:** Intel table numbers vary by ±20% across runs depending on system load and thermal conditions. Multi-key sharded benchmarks show best-case throughput where requests distribute across independent lock domains. Do not compare numbers directly across different CPUs/architectures — run `benchstat` on identical hardware.
 
-### Parallel Zipf-Skewed & Multi-Key Sample (Apple M5, `go test -run='^$' -bench=ZeroAlloc -benchmem ./algorithms`)
+### Parallel Zipf-Skewed & Multi-Key Sample (Apple M5, `go test -run='^$' -bench=ZeroAlloc -benchmem .`)
 | Benchmark | Execution Speed | Memory (B/op) | Allocations |
 | :--- | :---: | :---: | :---: |
 | **Token Bucket (Multi-Key Sharded)** | **~60.3 ns/op** | **0 B/op** | **0 allocs/op** |

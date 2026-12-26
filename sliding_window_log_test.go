@@ -1,4 +1,4 @@
-package algorithms
+package rateshield
 
 import (
 	"context"
@@ -9,18 +9,18 @@ import (
 	"github.com/bshome19/rateshield/store"
 )
 
-func TestNewSlidingWindow(t *testing.T) {
+func TestNewSlidingWindowLog(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
 	tests := []struct {
 		name    string
-		cfg     SlidingWindowConfig
+		cfg     SlidingWindowLogConfig
 		wantErr bool
 	}{
 		{
 			name: "valid config",
-			cfg: SlidingWindowConfig{
+			cfg: SlidingWindowLogConfig{
 				Limit:  100,
 				Window: time.Minute,
 				Store:  memStore,
@@ -29,7 +29,7 @@ func TestNewSlidingWindow(t *testing.T) {
 		},
 		{
 			name: "zero limit",
-			cfg: SlidingWindowConfig{
+			cfg: SlidingWindowLogConfig{
 				Limit:  0,
 				Window: time.Minute,
 				Store:  memStore,
@@ -38,7 +38,7 @@ func TestNewSlidingWindow(t *testing.T) {
 		},
 		{
 			name: "zero window",
-			cfg: SlidingWindowConfig{
+			cfg: SlidingWindowLogConfig{
 				Limit:  100,
 				Window: 0,
 				Store:  memStore,
@@ -47,7 +47,7 @@ func TestNewSlidingWindow(t *testing.T) {
 		},
 		{
 			name: "nil store",
-			cfg: SlidingWindowConfig{
+			cfg: SlidingWindowLogConfig{
 				Limit:  100,
 				Window: time.Minute,
 				Store:  nil,
@@ -58,19 +58,19 @@ func TestNewSlidingWindow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := NewSlidingWindow(tt.cfg)
+			_, err := NewSlidingWindowLog(tt.cfg)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("NewSlidingWindow() error = %v, wantErr %v", err, tt.wantErr)
+				t.Errorf("NewSlidingWindowLog() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestSlidingWindow_Allow(t *testing.T) {
+func TestSlidingWindowLog_Allow(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, err := NewSlidingWindow(SlidingWindowConfig{
+	limiter, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  5,
 		Window: time.Second,
 		Store:  memStore,
@@ -106,11 +106,11 @@ func TestSlidingWindow_Allow(t *testing.T) {
 	}
 }
 
-func TestSlidingWindow_WindowExpiry(t *testing.T) {
+func TestSlidingWindowLog_WindowExpiry(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, err := NewSlidingWindow(SlidingWindowConfig{
+	limiter, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  3,
 		Window: 100 * time.Millisecond,
 		Store:  memStore,
@@ -143,11 +143,11 @@ func TestSlidingWindow_WindowExpiry(t *testing.T) {
 	}
 }
 
-func TestSlidingWindow_AllowN(t *testing.T) {
+func TestSlidingWindowLog_AllowN(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, err := NewSlidingWindow(SlidingWindowConfig{
+	limiter, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  10,
 		Window: time.Second,
 		Store:  memStore,
@@ -184,11 +184,11 @@ func TestSlidingWindow_AllowN(t *testing.T) {
 	}
 }
 
-func TestSlidingWindow_DifferentKeys(t *testing.T) {
+func TestSlidingWindowLog_DifferentKeys(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, err := NewSlidingWindow(SlidingWindowConfig{
+	limiter, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  2,
 		Window: time.Second,
 		Store:  memStore,
@@ -214,11 +214,11 @@ func TestSlidingWindow_DifferentKeys(t *testing.T) {
 	}
 }
 
-func TestSlidingWindow_Reset(t *testing.T) {
+func TestSlidingWindowLog_Reset(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, err := NewSlidingWindow(SlidingWindowConfig{
+	limiter, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  2,
 		Window: time.Minute,
 		Store:  memStore,
@@ -251,12 +251,12 @@ func TestSlidingWindow_Reset(t *testing.T) {
 	}
 }
 
-func TestSlidingWindow_Concurrent(t *testing.T) {
+func TestSlidingWindowLog_Concurrent(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
 	limit := int64(50)
-	limiter, err := NewSlidingWindow(SlidingWindowConfig{
+	limiter, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  limit,
 		Window: time.Second,
 		Store:  memStore,
@@ -301,12 +301,12 @@ func TestSlidingWindow_Concurrent(t *testing.T) {
 	}
 }
 
-func TestSlidingWindow_Sequential(t *testing.T) {
+func TestSlidingWindowLog_Sequential(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
 	limit := int64(10)
-	limiter, err := NewSlidingWindow(SlidingWindowConfig{
+	limiter, err := NewSlidingWindowLog(SlidingWindowLogConfig{
 		Limit:  limit,
 		Window: time.Minute,
 		Store:  memStore,

@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `NewMulti` combines several limiters into one that allows a request only if all of them do, such as 10 per second and 1,000 per day. It works with every middleware. Limiters are checked in the order given until one denies the request, so put the shortest window first. With Redis, each limiter adds a round trip.
 
+### Changed
+- **Breaking:** `middleware.SetRateLimitHeaders` takes a `rateshield.Result` instead of a `*rateshield.Result`, like the rest of the API since v0.5.0.
+- The docs no longer call the `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` headers modern. They come from an early IETF draft and are still sent unchanged.
+
+### Deprecated
+- `middleware.SetRateLimitHeadersValue`, now that `SetRateLimitHeaders` does the same. It will be removed in v1.0.0.
+
 ## [0.5.0] - 2026-12-26
 
 Safer defaults: settings that silently left an application without limits now fail loudly or keep limiting.
