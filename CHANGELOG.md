@@ -14,12 +14,12 @@ Upgrade the root module and the middleware modules together.
 These compile without changes but behave differently:
 - **Closing stores:** `limiter.Close()` no longer closes a store you passed in. Close the store yourself, or its connections and goroutines stay open.
 - **Requests without a key:** when a `KeyExtractor` returns `""`, the request is limited by client IP. If you returned `""` to exempt requests, use `Skip` instead.
-- **IPv6 clients:** `KeyByIP`, the middleware defaults and Fiber's IP extractors group IPv6 clients by `/64`, so their keys change and their quotas start fresh. Use `KeyByRealIP` for exact addresses.
+- **IPv6 clients:** `KeyByIP`, `KeyByTrustedHops`, `NewTrustedIPExtractor`, the middleware defaults and Fiber's IP extractors group IPv6 clients by `/64`, so their keys change and their quotas start fresh. For exact addresses, use `KeyByRealIP`, or `IPv6PrefixBits: 128` behind a proxy.
 - **Nil limiters:** creating middleware with a nil `Limiter` panics. Check the error from `rateshield.New`.
 
 ### Security
 - **Missing header lifted the limit:** with `KeyByHeader` and similar extractors, a client could avoid the limit by leaving the header out. Chi's `ChiKeyByURLParam` never limited anything when attached with `Use` on a top-level router. Both now limit by client IP.
-- **IPv6 rotation:** one client could avoid IP limits by changing address within its own `/64`.
+- **IPv6 rotation:** one client could avoid IP limits by changing address within its own `/64`, directly or behind a proxy.
 - **Fiber keys were overwritten:** Fiber reuses the memory behind strings such as `c.Get(...)`, so keys kept by the in-memory store changed after the request. With `FiberKeyByHeader`, a client could regain its quota by opening another connection. Keys are now copied.
 - **Invalid policies lifted the limit:** when a `PolicyResolver` returned an unusable policy such as `Limit: 0`, requests failed with an error, which middleware allows by default. The limiter's own limits now apply, and `Hooks.OnError` receives `ErrInvalidConfig`.
 - `KeyByUserAndEndpoint` prefixes user IDs with `user:`, so a user ID cannot match another client's IP address.

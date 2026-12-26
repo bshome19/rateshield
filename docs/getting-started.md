@@ -112,7 +112,6 @@ import (
 // use rateshield.FailClosed for auth/login/OTP/payment routes)
 extractor, _ := rateshield.NewTrustedIPExtractor(rateshield.TrustedIPConfig{
     TrustedProxies: []string{"10.0.0.0/8"},
-    IPv6PrefixBits: 64,
 })
 handler := middleware.Stdlib(middleware.Config{
     Limiter:      limiter,
