@@ -12,16 +12,16 @@ func memoryAlgorithms() map[string]evalFunc {
 	const limit = 5
 	return map[string]evalFunc{
 		"token_bucket": func(m *Memory, key string, n int64) (EvalResult, error) {
-			return m.AllowTokenBucket(context.Background(), key, 0.001, limit, n, time.Hour)
+			return m.AllowTokenBucket(context.Background(), TokenBucketRequest{Key: key, Rate: 0.001, Capacity: limit, Cost: n, TTL: time.Hour})
 		},
 		"fixed_window": func(m *Memory, key string, n int64) (EvalResult, error) {
-			return m.AllowFixedWindow(context.Background(), key, limit, 24*time.Hour, n, time.Hour)
+			return m.AllowFixedWindow(context.Background(), WindowRequest{Key: key, Limit: limit, Window: 24 * time.Hour, Cost: n, TTL: time.Hour})
 		},
 		"sliding_counter": func(m *Memory, key string, n int64) (EvalResult, error) {
-			return m.AllowSlidingWindowCounter(context.Background(), key, limit, 24*time.Hour, n, time.Hour)
+			return m.AllowSlidingWindowCounter(context.Background(), WindowRequest{Key: key, Limit: limit, Window: 24 * time.Hour, Cost: n, TTL: time.Hour})
 		},
 		"sliding_log": func(m *Memory, key string, n int64) (EvalResult, error) {
-			return m.AllowSlidingWindowLog(context.Background(), key, limit, 24*time.Hour, n, time.Hour)
+			return m.AllowSlidingWindowLog(context.Background(), WindowRequest{Key: key, Limit: limit, Window: 24 * time.Hour, Cost: n, TTL: time.Hour})
 		},
 	}
 }
@@ -75,9 +75,9 @@ type ttlRecordingStore struct {
 	ttl time.Duration
 }
 
-func (s *ttlRecordingStore) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity, n int64, ttl time.Duration) (EvalResult, error) {
-	s.ttl = ttl
-	return s.Memory.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)
+func (s *ttlRecordingStore) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error) {
+	s.ttl = req.TTL
+	return s.Memory.AllowTokenBucket(ctx, req)
 }
 
 // Rate scales exactly but capacity is floored at 1, so a scaled bucket can refill more
@@ -92,7 +92,7 @@ func TestFallbackStore_ScaledTokenBucketTTLCoversRefill(t *testing.T) {
 	defer func() { _ = fs.Close() }()
 
 	// Original refill: 2/0.1 = 20s. Scaled refill: 1/0.001 = 1000s.
-	if _, err := fs.AllowTokenBucket(context.Background(), "k", 0.1, 2, 1, 20*time.Second); err != nil {
+	if _, err := fs.AllowTokenBucket(context.Background(), TokenBucketRequest{Key: "k", Rate: 0.1, Capacity: 2, Cost: 1, TTL: 20 * time.Second}); err != nil {
 		t.Fatalf("AllowTokenBucket: %v", err)
 	}
 	if sec.ttl < 1000*time.Second {
@@ -109,15 +109,15 @@ func TestMemory_SlidingWindowCounterRetryAfterIsSufficient(t *testing.T) {
 
 	// Start just after a boundary so the drain and the denial land in one window.
 	time.Sleep(time.Until(time.Now().Truncate(window).Add(window + 5*time.Millisecond)))
-	if res, err := m.AllowSlidingWindowCounter(ctx, "k", 10, window, 10, 0); err != nil || !res.Allowed {
+	if res, err := m.AllowSlidingWindowCounter(ctx, WindowRequest{Key: "k", Limit: 10, Window: window, Cost: 10}); err != nil || !res.Allowed {
 		t.Fatalf("drain: res=%+v err=%v", res, err)
 	}
-	res, err := m.AllowSlidingWindowCounter(ctx, "k", 10, window, 5, 0)
+	res, err := m.AllowSlidingWindowCounter(ctx, WindowRequest{Key: "k", Limit: 10, Window: window, Cost: 5})
 	if err != nil || res.Allowed {
 		t.Fatalf("expected denial: res=%+v err=%v", res, err)
 	}
 	time.Sleep(res.RetryAfter)
-	if again, err := m.AllowSlidingWindowCounter(ctx, "k", 10, window, 5, 0); err != nil || !again.Allowed {
+	if again, err := m.AllowSlidingWindowCounter(ctx, WindowRequest{Key: "k", Limit: 10, Window: window, Cost: 5}); err != nil || !again.Allowed {
 		t.Fatalf("denied again after waiting RetryAfter=%v: res=%+v err=%v", res.RetryAfter, again, err)
 	}
 }

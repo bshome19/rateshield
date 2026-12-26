@@ -57,7 +57,7 @@ func Echo(cfg EchoConfig) labstackecho.MiddlewareFunc {
 				key = rateshield.KeyByIP(c.Request())
 			}
 
-			result, err := middleware.AllowRequest(c.Request().Context(), cfg.Limiter, key)
+			result, err := cfg.Limiter.Allow(c.Request().Context(), key)
 			if err != nil {
 				if cfg.FailStrategy == rateshield.FailClosed {
 					return c.String(http.StatusInternalServerError, "rate limit store error")

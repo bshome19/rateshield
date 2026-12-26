@@ -38,10 +38,10 @@ type Result struct {
 // Limiter is the main interface for rate limiting.
 type Limiter interface {
 	// Allow checks if a single request identified by key is allowed.
-	Allow(ctx context.Context, key string) (*Result, error)
+	Allow(ctx context.Context, key string) (Result, error)
 
 	// AllowN checks if n requests identified by key are allowed.
-	AllowN(ctx context.Context, key string, n int64) (*Result, error)
+	AllowN(ctx context.Context, key string, n int64) (Result, error)
 
 	// Reset resets the rate limit for a given key.
 	Reset(ctx context.Context, key string) error
@@ -49,15 +49,4 @@ type Limiter interface {
 	// Close releases resources the limiter owns, such as the in-memory store New creates by default.
 	// It does not close a store supplied by the caller, which other limiters may share.
 	Close() error
-}
-
-// FastLimiter is implemented by limiters supporting zero-allocation value returns.
-type FastLimiter interface {
-	Limiter
-
-	// AllowFast checks if a single request is allowed without heap allocations.
-	AllowFast(ctx context.Context, key string) (Result, error)
-
-	// AllowNFast checks if n requests are allowed without heap allocations.
-	AllowNFast(ctx context.Context, key string, n int64) (Result, error)
 }

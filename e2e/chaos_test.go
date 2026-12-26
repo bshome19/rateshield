@@ -43,7 +43,7 @@ func TestE2E_ChaosRedisOutageFailover(t *testing.T) {
 		FailureThreshold: 1,
 		SuccessThreshold: 1,
 		Cooldown:         60 * time.Millisecond,
-		OnPrimaryError: func(err error) {
+		OnPrimaryError: func(_ context.Context, err error) {
 			errorCallbackCount.Add(1)
 		},
 	})

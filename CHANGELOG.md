@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 Safer defaults: settings that silently left an application without limits now fail loudly or keep limiting.
-Upgrade the root module and the middleware modules together.
+Simpler core API: one way to call a limiter, and stores, hooks and policy resolvers that can gain features without breaking again.
+Upgrade the root module, `store/redis` and the middleware modules together; v0.4.0 sub-modules do not compile with this version.
 
 ### Upgrade notes
 These compile without changes but behave differently:
@@ -17,6 +18,21 @@ These compile without changes but behave differently:
 - **IPv6 clients:** `KeyByIP`, `KeyByTrustedHops`, `NewTrustedIPExtractor`, the middleware defaults and Fiber's IP extractors group IPv6 clients by `/64`, so their keys change and their quotas start fresh. For exact addresses, use `KeyByRealIP`, or `IPv6PrefixBits: 128` behind a proxy.
 - **Nil limiters:** creating middleware with a nil `Limiter` panics. Check the error from `rateshield.New`.
 
+These need code changes:
+
+| Before | After |
+| :--- | :--- |
+| `AllowFast(ctx, key)`, `AllowNFast(ctx, key, n)` | `Allow(ctx, key)`, `AllowN(ctx, key, n)` |
+| `var res *rateshield.Result` holding a result of `Allow` | `var res rateshield.Result`; on error it is the zero value, not `nil` |
+| `HookFuncs{OnDenyFunc: func(key string, res Result) {…}}` | `Hooks{OnDeny: func(ctx context.Context, key string, res Result) {…}}` |
+| `HookFuncs{OnFallbackFunc: f}` | `store.FallbackConfig{OnFallback: f}` |
+| `func(key string) (Policy, bool)` as a `PolicyResolver` | `func(ctx context.Context, key string) (Policy, bool)` |
+| `FallbackConfig` callbacks `func(err error)` and `func(key string, err error)` | the same with `ctx context.Context` first |
+| `s.AllowFixedWindow(ctx, key, limit, window, n, ttl)` | `s.AllowFixedWindow(ctx, store.WindowRequest{Key: key, Limit: limit, Window: window, Cost: n, TTL: ttl})` |
+| `s.AllowTokenBucket(ctx, key, rate, capacity, n, ttl)` | `s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: key, Rate: rate, Capacity: capacity, Cost: n, TTL: ttl})` |
+
+Custom stores and custom limiters need their method signatures changed the same way.
+
 ### Security
 - **Missing header lifted the limit:** with `KeyByHeader` and similar extractors, a client could avoid the limit by leaving the header out. Chi's `ChiKeyByURLParam` never limited anything when attached with `Use` on a top-level router. Both now limit by client IP.
 - **IPv6 rotation:** one client could avoid IP limits by changing address within its own `/64`, directly or behind a proxy.
@@ -24,7 +40,14 @@ These compile without changes but behave differently:
 - **Invalid policies lifted the limit:** when a `PolicyResolver` returned an unusable policy such as `Limit: 0`, requests failed with an error, which middleware allows by default. The limiter's own limits now apply, and `Hooks.OnError` receives `ErrInvalidConfig`.
 - `KeyByUserAndEndpoint` prefixes user IDs with `user:`, so a user ID cannot match another client's IP address.
 
+### Added
+- `store.ErrInvalidCost`, the same error as `rateshield.ErrInvalidCost`. The memory, Redis and fallback stores return it for a `Cost` below 1, so a forgotten field is an error instead of a free request.
+
 ### Changed
+- **Breaking:** `Allow` and `AllowN` return `Result` instead of `*Result`, without allocating it on the heap.
+- **Breaking:** `Store` methods take a `TokenBucketRequest` or `WindowRequest` instead of up to six positional arguments, so fields can be added later without breaking custom stores.
+- **Breaking:** `Hooks` is a struct of optional functions instead of an interface.
+- **Breaking:** hooks, `PolicyResolver`, `FallbackConfig.OnPrimaryError` and `FallbackConfig.OnFallback` receive the request's `context.Context`.
 - **Breaking:** `limiter.Close()` closes only a store that `New` created. Closing one limiter used to break every other limiter sharing its store.
 - **Breaking:** middleware panics when created with a nil `Limiter` instead of allowing all requests.
 - **Breaking:** `store.NewFallback` returns `(*FallbackStore, error)`. It rejects a nil `Primary` and a `FallbackScaleFactor` outside 0 to 1, such as `4` instead of `0.25`.
@@ -32,6 +55,11 @@ These compile without changes but behave differently:
 - `KeyByIPv6Prefix` with a nil base masks the exact client address, and `MaskIPv6` can widen an IPv6 prefix.
 
 ### Removed
+- **Breaking:** `FastLimiter`, `AllowFast`, `AllowNFast` and `middleware.AllowRequest`. `Allow` and `AllowN` now do the same.
+- **Breaking:** `HookFuncs` and `Hooks.OnFallback`, which no limiter called. Use `store.FallbackConfig.OnFallback`.
+- **Breaking:** `store.State`, `store.LegacyStore` and the `Get`, `Set` and `Increment` methods of the memory and Redis stores, which no limiter used.
+- **Breaking:** `ErrRateLimitExceeded` and `ErrStoreUnavailable`, which were never returned. Check `Result.Allowed`, or any non-nil error.
+- **Breaking:** the exported `Options`, `DefaultOptions` and `Options.Apply`. Pass `With…` options to `New`.
 - **Breaking:** `WithFailStrategy`, `WithKeyExtractor` and the matching `Options` fields. `New` ignored them, so `WithFailStrategy(FailClosed)` still failed open. Set `FailStrategy` and `KeyExtractor` on the middleware config.
 
 ## [0.4.0] - 2026-12-26

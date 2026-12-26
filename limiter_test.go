@@ -90,7 +90,7 @@ func TestResult_ZeroValues(t *testing.T) {
 
 // mockLimiter is a mock implementation of the Limiter interface for testing
 type mockLimiter struct {
-	allowResult *Result
+	allowResult Result
 	allowErr    error
 	resetErr    error
 	allowCalls  int
@@ -99,21 +99,21 @@ type mockLimiter struct {
 	lastN       int64
 }
 
-func newMockLimiter(result *Result, err error) *mockLimiter {
+func newMockLimiter(result Result, err error) *mockLimiter {
 	return &mockLimiter{
 		allowResult: result,
 		allowErr:    err,
 	}
 }
 
-func (m *mockLimiter) Allow(ctx context.Context, key string) (*Result, error) {
+func (m *mockLimiter) Allow(ctx context.Context, key string) (Result, error) {
 	m.allowCalls++
 	m.lastKey = key
 	m.lastN = 1
 	return m.allowResult, m.allowErr
 }
 
-func (m *mockLimiter) AllowN(ctx context.Context, key string, n int64) (*Result, error) {
+func (m *mockLimiter) AllowN(ctx context.Context, key string, n int64) (Result, error) {
 	m.allowCalls++
 	m.lastKey = key
 	m.lastN = n
@@ -136,7 +136,7 @@ func TestLimiterInterface(t *testing.T) {
 }
 
 func TestMockLimiter_Allow(t *testing.T) {
-	expectedResult := &Result{
+	expectedResult := Result{
 		Allowed:   true,
 		Limit:     100,
 		Remaining: 99,
@@ -170,7 +170,7 @@ func TestMockLimiter_Allow(t *testing.T) {
 
 func TestMockLimiter_AllowError(t *testing.T) {
 	expectedErr := errors.New("storage error")
-	mock := newMockLimiter(nil, expectedErr)
+	mock := newMockLimiter(Result{}, expectedErr)
 	ctx := context.Background()
 
 	result, err := mock.Allow(ctx, "test-key")
@@ -179,13 +179,13 @@ func TestMockLimiter_AllowError(t *testing.T) {
 		t.Errorf("Expected error %v, got %v", expectedErr, err)
 	}
 
-	if result != nil {
-		t.Error("Expected nil result on error")
+	if result != (Result{}) {
+		t.Error("Expected zero result on error")
 	}
 }
 
 func TestMockLimiter_AllowN(t *testing.T) {
-	expectedResult := &Result{
+	expectedResult := Result{
 		Allowed:   true,
 		Limit:     100,
 		Remaining: 90,
@@ -242,7 +242,7 @@ func TestMockLimiter_ResetError(t *testing.T) {
 
 func TestLimiterInterface_Compatibility(t *testing.T) {
 	// Test that we can use Limiter interface polymorphically
-	limiter := Limiter(newMockLimiter(&Result{Allowed: true}, nil))
+	limiter := Limiter(newMockLimiter(Result{Allowed: true}, nil))
 	ctx := context.Background()
 
 	result, err := limiter.Allow(ctx, "key")
@@ -301,25 +301,11 @@ func TestResult_RetryAfterDuration(t *testing.T) {
 
 // Test errors
 func TestErrors(t *testing.T) {
-	if ErrRateLimitExceeded == nil {
-		t.Error("ErrRateLimitExceeded should not be nil")
-	}
-	if ErrRateLimitExceeded.Error() == "" {
-		t.Error("ErrRateLimitExceeded should have a message")
-	}
-
 	if ErrInvalidKey == nil {
 		t.Error("ErrInvalidKey should not be nil")
 	}
 	if ErrInvalidKey.Error() == "" {
 		t.Error("ErrInvalidKey should have a message")
-	}
-
-	if ErrStoreUnavailable == nil {
-		t.Error("ErrStoreUnavailable should not be nil")
-	}
-	if ErrStoreUnavailable.Error() == "" {
-		t.Error("ErrStoreUnavailable should have a message")
 	}
 
 	if ErrInvalidConfig == nil {
@@ -333,9 +319,7 @@ func TestErrors(t *testing.T) {
 func TestErrors_Unique(t *testing.T) {
 	// Ensure all errors are unique
 	errs := []error{
-		ErrRateLimitExceeded,
 		ErrInvalidKey,
-		ErrStoreUnavailable,
 		ErrInvalidConfig,
 	}
 
@@ -353,12 +337,12 @@ func TestErrors_Unique(t *testing.T) {
 
 func TestErrors_Is(t *testing.T) {
 	// Test that errors can be compared with errors.Is
-	if !errors.Is(ErrRateLimitExceeded, ErrRateLimitExceeded) {
-		t.Error("ErrRateLimitExceeded should match itself")
+	if !errors.Is(ErrInvalidConfig, ErrInvalidConfig) {
+		t.Error("ErrInvalidConfig should match itself")
 	}
 
-	if errors.Is(ErrRateLimitExceeded, ErrInvalidKey) {
-		t.Error("ErrRateLimitExceeded should not match ErrInvalidKey")
+	if errors.Is(ErrInvalidConfig, ErrInvalidKey) {
+		t.Error("ErrInvalidConfig should not match ErrInvalidKey")
 	}
 	if ErrInvalidCost == nil || errors.Is(ErrInvalidCost, ErrInvalidKey) {
 		t.Error("ErrInvalidCost should be defined and distinct")
@@ -411,13 +395,13 @@ func TestLimiters_HooksAndPolicyResolver(t *testing.T) {
 	ctx := t.Context()
 
 	var allows, denies, hookErrs int
-	hooks := HookFuncs{
-		OnAllowFunc: func(key string, res Result) { allows++ },
-		OnDenyFunc:  func(key string, res Result) { denies++ },
-		OnErrorFunc: func(key string, err error) { hookErrs++ },
+	hooks := Hooks{
+		OnAllow: func(context.Context, string, Result) { allows++ },
+		OnDeny:  func(context.Context, string, Result) { denies++ },
+		OnError: func(context.Context, string, error) { hookErrs++ },
 	}
 
-	resolver := func(key string) (Policy, bool) {
+	resolver := func(_ context.Context, key string) (Policy, bool) {
 		if key == "pro:tenant" {
 			return Policy{Limit: 3, Window: time.Minute}, true
 		}
@@ -475,7 +459,7 @@ func TestLimiters_HooksAndPolicyResolver(t *testing.T) {
 		WithAlgorithm(TokenBucketAlgorithm),
 		WithRate(1),
 		WithCapacity(1),
-		WithPolicyResolver(func(key string) (Policy, bool) {
+		WithPolicyResolver(func(_ context.Context, key string) (Policy, bool) {
 			if key == "burst" {
 				return Policy{Rate: 10, Capacity: 5}, true
 			}
@@ -498,16 +482,16 @@ type failingPrimaryStore struct {
 }
 
 func (f *failingPrimaryStore) Reset(ctx context.Context, key string) error { return f.err }
-func (f *failingPrimaryStore) AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (store.EvalResult, error) {
+func (f *failingPrimaryStore) AllowTokenBucket(ctx context.Context, req store.TokenBucketRequest) (store.EvalResult, error) {
 	return store.EvalResult{}, f.err
 }
-func (f *failingPrimaryStore) AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+func (f *failingPrimaryStore) AllowFixedWindow(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	return store.EvalResult{}, f.err
 }
-func (f *failingPrimaryStore) AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+func (f *failingPrimaryStore) AllowSlidingWindowCounter(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	return store.EvalResult{}, f.err
 }
-func (f *failingPrimaryStore) AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (store.EvalResult, error) {
+func (f *failingPrimaryStore) AllowSlidingWindowLog(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	return store.EvalResult{}, f.err
 }
 func (f *failingPrimaryStore) Close() error { return nil }
@@ -566,7 +550,7 @@ func TestLimiters_RejectNaNInfRateAndWindowOverflow(t *testing.T) {
 		Rate:     10,
 		Capacity: 5,
 		Store:    mem,
-		PolicyResolver: func(key string) (Policy, bool) {
+		PolicyResolver: func(_ context.Context, key string) (Policy, bool) {
 			if key == "nan" {
 				return Policy{Rate: math.NaN(), Capacity: 5}, true
 			}
@@ -606,7 +590,7 @@ func TestLimiters_RejectNaNInfRateAndWindowOverflow(t *testing.T) {
 		Window: 10 * time.Millisecond,
 		TTL:    20 * time.Millisecond,
 		Store:  mem,
-		PolicyResolver: func(key string) (Policy, bool) {
+		PolicyResolver: func(_ context.Context, key string) (Policy, bool) {
 			if key == "long" {
 				return Policy{Limit: 1, Window: 200 * time.Millisecond}, true
 			}

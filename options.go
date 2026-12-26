@@ -24,50 +24,30 @@ const (
 	SlidingWindowCounterAlgorithm
 )
 
-// Options holds the configuration for a rate limiter.
-type Options struct {
-	// Algorithm is the rate limiting algorithm to use.
-	Algorithm Algorithm
-
-	// Rate is the number of requests allowed per second (for token bucket).
-	Rate float64
-
-	// Capacity is the maximum burst size (for token bucket).
-	Capacity int64
-
-	// Limit is the maximum requests per window (for window-based algorithms).
-	Limit int64
-
-	// Window is the time window for window-based algorithms.
-	Window time.Duration
-
-	// Store is the storage backend.
-	Store store.Store
-
-	// TTL is how long to keep state in storage.
-	TTL time.Duration
-
-	// Hooks optionally receives lifecycle callbacks (allow, deny, error).
-	// To also observe fallback transitions, wire Hooks.OnFallback into store.FallbackConfig.OnFallback.
-	Hooks Hooks
-
-	// PolicyResolver optionally overrides rate-limit parameters dynamically per key.
-	PolicyResolver PolicyResolver
-
-	// Name optionally namespaces this limiter's keys in Store.
-	Name string
+// options holds the configuration New builds a limiter from.
+type options struct {
+	algorithm      Algorithm
+	rate           float64
+	capacity       int64
+	limit          int64
+	window         time.Duration
+	store          store.Store
+	ttl            time.Duration
+	hooks          Hooks
+	policyResolver PolicyResolver
+	name           string
 
 	// Record which With* options were applied so New can reject ones the algorithm ignores.
 	rateSet, capacitySet, limitSet, windowSet bool
 }
 
-// Option is a function that configures Options.
-type Option func(*Options)
+// Option configures a limiter created by New.
+type Option func(*options)
 
 // WithAlgorithm sets the rate limiting algorithm.
 func WithAlgorithm(alg Algorithm) Option {
-	return func(o *Options) {
-		o.Algorithm = alg
+	return func(o *options) {
+		o.algorithm = alg
 	}
 }
 
@@ -76,93 +56,85 @@ func WithAlgorithm(alg Algorithm) Option {
 // or they consume each other's quota. Names may contain letters, digits, '-', '_' and '.'.
 // Changing a name starts its keys from a fresh quota.
 func WithName(name string) Option {
-	return func(o *Options) {
-		o.Name = name
+	return func(o *options) {
+		o.name = name
 	}
 }
 
 // WithRate sets the token generation rate (tokens per second). Token bucket only.
 func WithRate(rate float64) Option {
-	return func(o *Options) {
-		o.Rate = rate
+	return func(o *options) {
+		o.rate = rate
 		o.rateSet = true
 	}
 }
 
 // WithCapacity sets the maximum burst size. Token bucket only.
 func WithCapacity(capacity int64) Option {
-	return func(o *Options) {
-		o.Capacity = capacity
+	return func(o *options) {
+		o.capacity = capacity
 		o.capacitySet = true
 	}
 }
 
 // WithLimit sets the maximum requests per window. Window-based algorithms only.
 func WithLimit(limit int64) Option {
-	return func(o *Options) {
-		o.Limit = limit
+	return func(o *options) {
+		o.limit = limit
 		o.limitSet = true
 	}
 }
 
 // WithWindow sets the time window for window-based algorithms.
 func WithWindow(window time.Duration) Option {
-	return func(o *Options) {
-		o.Window = window
+	return func(o *options) {
+		o.window = window
 		o.windowSet = true
 	}
 }
 
 // WithStore sets the storage backend. The caller closes it; the limiter's Close does not.
 func WithStore(s store.Store) Option {
-	return func(o *Options) {
-		o.Store = s
+	return func(o *options) {
+		o.store = s
 	}
 }
 
 // WithTTL sets how long to keep state in storage.
 func WithTTL(ttl time.Duration) Option {
-	return func(o *Options) {
-		o.TTL = ttl
+	return func(o *options) {
+		o.ttl = ttl
 	}
 }
 
 // WithHooks sets lifecycle observability callbacks on the limiter.
 func WithHooks(h Hooks) Option {
-	return func(o *Options) {
-		o.Hooks = h
+	return func(o *options) {
+		o.hooks = h
 	}
 }
 
 // WithPolicyResolver sets a dynamic per-key / per-tenant quota resolver.
 func WithPolicyResolver(resolver PolicyResolver) Option {
-	return func(o *Options) {
-		o.PolicyResolver = resolver
+	return func(o *options) {
+		o.policyResolver = resolver
 	}
 }
 
-// DefaultOptions returns the default options.
-func DefaultOptions() *Options {
-	return &Options{
-		Algorithm: TokenBucketAlgorithm,
-		Rate:      10,
-		Capacity:  20,
-		Limit:     100,
-		Window:    time.Minute,
-		TTL:       time.Hour,
-	}
-}
-
-// Apply applies the given options to the Options struct.
-func (o *Options) Apply(opts ...Option) {
-	for _, opt := range opts {
-		opt(o)
+func defaultOptions() *options {
+	return &options{
+		algorithm: TokenBucketAlgorithm,
+		rate:      10,
+		capacity:  20,
+		limit:     100,
+		window:    time.Minute,
+		ttl:       time.Hour,
 	}
 }
 
 // validate rejects options that the selected algorithm would silently ignore.
-func (o *Options) validate() error {
-	switch o.Algorithm {
+func (o *options) validate() error {
+	switch o.algorithm {
 	case TokenBucketAlgorithm:
 		if o.limitSet || o.windowSet {
 			return fmt.Errorf("%w: WithLimit and WithWindow do not apply to the token bucket algorithm; "+
@@ -174,7 +146,7 @@ func (o *Options) validate() error {
 				"use WithLimit and WithWindow", ErrInvalidConfig)
 		}
 	default:
-		return fmt.Errorf("%w: unknown algorithm %d", ErrInvalidConfig, o.Algorithm)
+		return fmt.Errorf("%w: unknown algorithm %d", ErrInvalidConfig, o.algorithm)
 	}
 	return nil
 }
@@ -185,26 +157,28 @@ func (o *Options) validate() error {
 // Options that the selected algorithm does not use are rejected with ErrInvalidConfig.
 // How requests are keyed and what happens when the store fails are set on the HTTP middleware config.
 func New(opts ...Option) (Limiter, error) {
-	o := DefaultOptions()
-	o.Apply(opts...)
+	o := defaultOptions()
+	for _, opt := range opts {
+		opt(o)
+	}
 
 	if err := o.validate(); err != nil {
 		return nil, err
 	}
 
-	s := o.Store
+	s := o.store
 	if s == nil {
 		s = store.NewMemory()
 	}
 
 	lim, err := newLimiter(o, s)
 	if err != nil {
-		if o.Store == nil {
+		if o.store == nil {
 			_ = s.Close() // stop the cleanup goroutine of the store created above
 		}
 		return nil, err
 	}
-	if o.Store == nil {
+	if o.store == nil {
 		lim.ownStore()
 	}
 	return lim, nil
@@ -216,47 +190,47 @@ type storeOwner interface {
 	ownStore()
 }
 
-func newLimiter(o *Options, s store.Store) (storeOwner, error) {
-	switch o.Algorithm {
+func newLimiter(o *options, s store.Store) (storeOwner, error) {
+	switch o.algorithm {
 	case TokenBucketAlgorithm:
 		return NewTokenBucket(TokenBucketConfig{
-			Name:           o.Name,
-			Rate:           o.Rate,
-			Capacity:       o.Capacity,
+			Name:           o.name,
+			Rate:           o.rate,
+			Capacity:       o.capacity,
 			Store:          s,
-			TTL:            o.TTL,
-			Hooks:          o.Hooks,
-			PolicyResolver: o.PolicyResolver,
+			TTL:            o.ttl,
+			Hooks:          o.hooks,
+			PolicyResolver: o.policyResolver,
 		})
 	case FixedWindowAlgorithm:
 		return NewFixedWindow(FixedWindowConfig{
-			Name:           o.Name,
-			Limit:          o.Limit,
-			Window:         o.Window,
+			Name:           o.name,
+			Limit:          o.limit,
+			Window:         o.window,
 			Store:          s,
-			TTL:            o.TTL,
-			Hooks:          o.Hooks,
-			PolicyResolver: o.PolicyResolver,
+			TTL:            o.ttl,
+			Hooks:          o.hooks,
+			PolicyResolver: o.policyResolver,
 		})
 	case SlidingWindowAlgorithm:
 		return NewSlidingWindow(SlidingWindowConfig{
-			Name:           o.Name,
-			Limit:          o.Limit,
-			Window:         o.Window,
+			Name:           o.name,
+			Limit:          o.limit,
+			Window:         o.window,
 			Store:          s,
-			TTL:            o.TTL,
-			Hooks:          o.Hooks,
-			PolicyResolver: o.PolicyResolver,
+			TTL:            o.ttl,
+			Hooks:          o.hooks,
+			PolicyResolver: o.policyResolver,
 		})
 	case SlidingWindowCounterAlgorithm:
 		return NewSlidingWindowCounter(SlidingWindowCounterConfig{
-			Name:           o.Name,
-			Limit:          o.Limit,
-			Window:         o.Window,
+			Name:           o.name,
+			Limit:          o.limit,
+			Window:         o.window,
 			Store:          s,
-			TTL:            o.TTL,
-			Hooks:          o.Hooks,
-			PolicyResolver: o.PolicyResolver,
+			TTL:            o.ttl,
+			Hooks:          o.hooks,
+			PolicyResolver: o.policyResolver,
 		})
 	default:
 		return nil, ErrInvalidConfig

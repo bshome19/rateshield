@@ -2,7 +2,6 @@
 package middleware
 
 import (
-	"context"
 	"math"
 	"net/http"
 	"strconv"
@@ -10,19 +9,6 @@ import (
 
 	"github.com/bshome19/rateshield"
 )
-
-// AllowRequest calls FastLimiter.AllowFast when supported to avoid allocating *Result,
-// falling back to Limiter.Allow otherwise.
-func AllowRequest(ctx context.Context, limiter rateshield.Limiter, key string) (rateshield.Result, error) {
-	if fl, ok := limiter.(rateshield.FastLimiter); ok {
-		return fl.AllowFast(ctx, key)
-	}
-	res, err := limiter.Allow(ctx, key)
-	if err != nil || res == nil {
-		return rateshield.Result{}, err
-	}
-	return *res, nil
-}
 
 // Config holds the configuration for rate limiting middleware.
 type Config struct {

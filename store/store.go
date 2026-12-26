@@ -3,25 +3,48 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
-// State represents the current state of a rate limit bucket.
-type State struct {
-	// Tokens is the current number of tokens (for token bucket).
-	Tokens float64
+// ErrInvalidCost is returned when a request's Cost is less than 1. rateshield.ErrInvalidCost is the same error.
+var ErrInvalidCost = errors.New("invalid rate limit request cost")
 
-	// LastUpdate is the last time the state was updated.
-	LastUpdate time.Time
+// TokenBucketRequest describes a token bucket evaluation.
+type TokenBucketRequest struct {
+	// Key identifies the bucket.
+	Key string
 
-	// Count is the request count (for fixed/sliding window).
-	Count int64
+	// Rate is the number of tokens added per second.
+	Rate float64
 
-	// WindowStart is the start of the current window.
-	WindowStart time.Time
+	// Capacity is the maximum number of tokens (burst size).
+	Capacity int64
 
-	// Requests stores timestamps for sliding window log algorithm.
-	Requests []time.Time
+	// Cost is the number of tokens to take. It must be at least 1.
+	Cost int64
+
+	// TTL is how long to keep the bucket after its last allowed request. Limiters pass at least the
+	// time a drained bucket needs to refill; anything shorter lets clients regain a full burst early.
+	TTL time.Duration
+}
+
+// WindowRequest describes a fixed window, sliding window counter or sliding window log evaluation.
+type WindowRequest struct {
+	// Key identifies the window's owner.
+	Key string
+
+	// Limit is the maximum total cost allowed per window.
+	Limit int64
+
+	// Window is the window duration.
+	Window time.Duration
+
+	// Cost is the amount of Limit to use. It must be at least 1.
+	Cost int64
+
+	// TTL is how long to keep state. Stores raise it when it is too short for the algorithm to be correct.
+	TTL time.Duration
 }
 
 // EvalResult represents the outcome of an atomic rate limit store evaluation.
@@ -33,39 +56,24 @@ type EvalResult struct {
 	RetryAfter time.Duration
 }
 
-// Store is the interface for rate limit state storage.
+// Store is the interface for rate limit state storage. Implementations must evaluate each request
+// atomically and be safe for concurrent use. They should reject a Cost below 1 with ErrInvalidCost.
 type Store interface {
 	// Reset removes the state for a key.
 	Reset(ctx context.Context, key string) error
 
 	// AllowTokenBucket performs an atomic token bucket evaluation.
-	AllowTokenBucket(ctx context.Context, key string, rate float64, capacity int64, n int64, ttl time.Duration) (EvalResult, error)
+	AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error)
 
 	// AllowFixedWindow performs an atomic fixed window evaluation.
-	AllowFixedWindow(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error)
+	AllowFixedWindow(ctx context.Context, req WindowRequest) (EvalResult, error)
 
 	// AllowSlidingWindowCounter performs an atomic sliding window counter evaluation.
-	AllowSlidingWindowCounter(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error)
+	AllowSlidingWindowCounter(ctx context.Context, req WindowRequest) (EvalResult, error)
 
 	// AllowSlidingWindowLog performs an atomic sliding window log evaluation.
-	AllowSlidingWindowLog(ctx context.Context, key string, limit int64, window time.Duration, n int64, ttl time.Duration) (EvalResult, error)
+	AllowSlidingWindowLog(ctx context.Context, req WindowRequest) (EvalResult, error)
 
 	// Close releases any resources associated with the store.
 	Close() error
-}
-
-// LegacyStore extends Store with low-level Get/Set/Increment methods.
-// These methods are not used by the built-in algorithms, but are available
-// for users who need direct state manipulation.
-type LegacyStore interface {
-	Store
-
-	// Get retrieves the current state for a key.
-	Get(ctx context.Context, key string) (*State, error)
-
-	// Set saves the state for a key.
-	Set(ctx context.Context, key string, state *State, ttl time.Duration) error
-
-	// Increment atomically increments the count for a key.
-	Increment(ctx context.Context, key string, ttl time.Duration) (int64, error)
 }

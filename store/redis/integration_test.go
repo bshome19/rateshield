@@ -119,16 +119,16 @@ type realAlgorithm struct {
 
 var realAlgorithms = []realAlgorithm{
 	{"token_bucket", func(ctx context.Context, s *Redis, key string, limit int64, window time.Duration, n int64) (store.EvalResult, error) {
-		return s.AllowTokenBucket(ctx, key, float64(limit)/window.Seconds(), limit, n, 2*window)
+		return s.AllowTokenBucket(ctx, store.TokenBucketRequest{Key: key, Rate: float64(limit) / window.Seconds(), Capacity: limit, Cost: n, TTL: 2 * window})
 	}},
 	{"fixed_window", func(ctx context.Context, s *Redis, key string, limit int64, window time.Duration, n int64) (store.EvalResult, error) {
-		return s.AllowFixedWindow(ctx, key, limit, window, n, 0)
+		return s.AllowFixedWindow(ctx, store.WindowRequest{Key: key, Limit: limit, Window: window, Cost: n})
 	}},
 	{"sliding_window_counter", func(ctx context.Context, s *Redis, key string, limit int64, window time.Duration, n int64) (store.EvalResult, error) {
-		return s.AllowSlidingWindowCounter(ctx, key, limit, window, n, 0)
+		return s.AllowSlidingWindowCounter(ctx, store.WindowRequest{Key: key, Limit: limit, Window: window, Cost: n})
 	}},
 	{"sliding_window_log", func(ctx context.Context, s *Redis, key string, limit int64, window time.Duration, n int64) (store.EvalResult, error) {
-		return s.AllowSlidingWindowLog(ctx, key, limit, window, n, 0)
+		return s.AllowSlidingWindowLog(ctx, store.WindowRequest{Key: key, Limit: limit, Window: window, Cost: n})
 	}},
 }
 
@@ -239,7 +239,7 @@ func TestIntegration_ExtremeValues(t *testing.T) {
 
 		// The core raises the TTL of very slow buckets to MaxInt64.
 		for _, wantAllowed := range []bool{true, false} {
-			res, err := s.AllowTokenBucket(t.Context(), "slow", 1e-12, 1, 1, math.MaxInt64)
+			res, err := s.AllowTokenBucket(t.Context(), store.TokenBucketRequest{Key: "slow", Rate: 1e-12, Capacity: 1, Cost: 1, TTL: math.MaxInt64})
 			if err != nil || res.Allowed != wantAllowed {
 				t.Errorf("slow bucket: res=%+v err=%v, want allowed=%v", res, err, wantAllowed)
 			}
@@ -275,26 +275,6 @@ func TestIntegration_ResetRemovesOnlyItsOwnKey(t *testing.T) {
 				t.Errorf("Reset(%q) removed %d keys, want 5", key, removed)
 			}
 			spend(key) // the quota is available again
-		}
-	})
-}
-
-func TestIntegration_StateOperations(t *testing.T) {
-	forEachRealRedis(t, func(t *testing.T, s *Redis) {
-		ctx := t.Context()
-		if got, err := s.Get(ctx, "missing"); err != nil || got == nil || got.Count != 0 {
-			t.Errorf("Get on a missing key: state=%+v err=%v", got, err)
-		}
-		if err := s.Set(ctx, "state", &store.State{Tokens: 1.5, Count: 7}, time.Minute); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
-		if got, err := s.Get(ctx, "state"); err != nil || got.Tokens != 1.5 || got.Count != 7 {
-			t.Errorf("Get: state=%+v err=%v", got, err)
-		}
-		for want := int64(1); want <= 3; want++ {
-			if got, err := s.Increment(ctx, "counter", time.Minute); err != nil || got != want {
-				t.Errorf("Increment = %d, err=%v, want %d", got, err, want)
-			}
 		}
 	})
 }
