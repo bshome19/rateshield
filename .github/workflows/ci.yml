@@ -87,6 +87,30 @@ jobs:
           go mod verify && go vet ./... && go test -v -race -shuffle=on -count=1 ./...
           (cd middleware/chi && go mod verify && go vet ./... && go test -v -race -shuffle=on -count=1 ./...)
 
+  test-redis:
+    name: Test Real Redis (${{ matrix.redis-image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        redis-image: ['redis:6.2-alpine', 'redis:8-alpine']
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+
+      - name: Test Against Standalone & Cluster Redis
+        env:
+          REDIS_IMAGE: ${{ matrix.redis-image }}
+        run: ./scripts/test-redis.sh -v
+
   test:
     name: Test & Coverage (Go ${{ matrix.go-version }})
     runs-on: ubuntu-latest
