@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 .SHELLFLAGS := -euo pipefail -c
 
-.PHONY: help test test-race fuzz bench bench-all fmt-check vet lint vuln build check \
+.PHONY: help test test-race test-redis fuzz bench bench-all fmt-check vet lint vuln build check \
         clean cover profile release-check release-root release-bump release-submodules \
         release-verify
 
@@ -19,6 +19,7 @@ help:
 	@echo "Development targets:"
 	@echo "  make test              Run unit tests across all testable modules"
 	@echo "  make test-race         Run unit tests with -race -shuffle=on"
+	@echo "  make test-redis        Run Redis tests against real servers (requires Docker)"
 	@echo "  make fuzz              Run short fuzz smoke tests (root + store)"
 	@echo "  make bench             Run algorithm benchmarks (no unit tests)"
 	@echo "  make bench-all         Run benchmarks across all testable modules"
@@ -53,6 +54,11 @@ test-race:
 		echo "==> go test -race -shuffle=on $$mod"; \
 		(cd "$$mod" && go test -race -shuffle=on -count=1 ./...) || exit 1; \
 	done
+
+# Run store/redis integration tests against real Redis (standalone + cluster) in Docker.
+# Override the server with REDIS_IMAGE=redis:6.2-alpine
+test-redis:
+	@./scripts/test-redis.sh
 
 # Run short fuzz smoke checks
 fuzz:
