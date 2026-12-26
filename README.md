@@ -3,6 +3,8 @@
 Rate limiting for Go services that keeps working when Redis goes down.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/bshome19/rateshield.svg)](https://pkg.go.dev/github.com/bshome19/rateshield)
+[![CI](https://github.com/bshome19/rateshield/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bshome19/rateshield/actions/workflows/ci.yml?query=branch%3Amain)
+[![Coverage](https://codecov.io/gh/bshome19/rateshield/branch/main/graph/badge.svg)](https://codecov.io/gh/bshome19/rateshield)
 [![Go Report Card](https://goreportcard.com/badge/github.com/bshome19/rateshield)](https://goreportcard.com/report/github.com/bshome19/rateshield)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -541,6 +543,10 @@ go test -run='^$' -bench=. -benchmem -count=6 .
  │   (Sharded Memory | Atomic Redis Lua | Resilient Fallback)       │
  └──────────────────────────────────────────────────────────────────┘
 ```
+
+## Contributing
+
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
