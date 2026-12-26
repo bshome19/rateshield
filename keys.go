@@ -98,9 +98,9 @@ type TrustedIPConfig struct {
 	// Render or Cloudflare), preventing attackers from spoofing leftmost X-Forwarded-For values.
 	TrustedHops int
 
-	// IPv6PrefixBits optionally masks IPv6 addresses to the given CIDR prefix length (e.g., 64)
-	// to prevent attackers from bypassing limits by rotating addresses within an IPv6 /64 allocation.
-	// Zero disables masking (exact IP address). IPv4 addresses are never masked.
+	// IPv6PrefixBits is the prefix length IPv6 clients are grouped by (default: 64), because one client
+	// normally controls a whole /64 and could otherwise evade limits by changing address.
+	// Use 128 for exact addresses. IPv4 addresses are never masked.
 	IPv6PrefixBits int
 }
 
@@ -134,6 +134,9 @@ func NewTrustedIPExtractor(cfg TrustedIPConfig) (KeyExtractor, error) {
 	}
 
 	ipv6Bits := cfg.IPv6PrefixBits
+	if ipv6Bits == 0 {
+		ipv6Bits = ipv6ClientBits
+	}
 	return func(r *http.Request) string {
 		rawPeer := KeyByRealIP(r)
 		peer := parseAddrString(rawPeer)
@@ -241,11 +244,12 @@ func formatAddr(addr netip.Addr, ipv6Bits int) string {
 }
 
 // KeyByTrustedHops extracts the real client IP assuming `hops` managed reverse proxies in front of the app
-// (e.g., 1 behind Render/Cloudflare). Invalid or non-positive hops fall back to direct RemoteAddr.
+// (e.g., 1 behind Render/Cloudflare). IPv6 clients are grouped by /64, as in KeyByIP.
+// Non-positive hops fall back to KeyByIP.
 func KeyByTrustedHops(hops int) KeyExtractor {
 	ext, err := NewTrustedIPExtractor(TrustedIPConfig{TrustedHops: hops})
 	if err != nil {
-		return KeyByRealIP
+		return KeyByIP
 	}
 	return ext
 }

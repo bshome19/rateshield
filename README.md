@@ -350,8 +350,8 @@ r.Use(rchi.ChiSimple(limiter))
 | :--- | :--- | :--- |
 | `KeyByIP` | Reads **only** `RemoteAddr` (port stripped) and groups IPv6 by `/64`, the block one client normally controls | **Safe default** for direct internet exposure |
 | `KeyByRealIP` | Like `KeyByIP`, but keeps exact IPv6 addresses | When each IPv6 address is a separate client |
-| `NewTrustedIPExtractor(cfg)` | Trusts `X-Forwarded-For` / `X-Real-IP` **only** when `RemoteAddr` matches `TrustedProxies` / `TrustedProxyPrefixes`, walking right-to-left; supports `IPv6PrefixBits: 64` | **Behind reverse proxy** (Nginx, ALB, Envoy, Cloudflare) |
-| `KeyByTrustedHops(hops)` | Picks the IP `hops` positions from the right of `X-Forwarded-For` | Managed edge proxies with dynamic IPs |
+| `NewTrustedIPExtractor(cfg)` | Trusts `X-Forwarded-For` / `X-Real-IP` **only** when `RemoteAddr` matches `TrustedProxies` / `TrustedProxyPrefixes`, walking right-to-left; groups IPv6 by `/64` (change with `IPv6PrefixBits`) | **Behind reverse proxy** (Nginx, ALB, Envoy, Cloudflare) |
+| `KeyByTrustedHops(hops)` | Picks the IP `hops` positions from the right of `X-Forwarded-For`; groups IPv6 by `/64` | Managed edge proxies with dynamic IPs |
 | `KeyByIPv6Prefix(48, base)` | Masks extracted IPv6 addresses to the given prefix (leaves IPv4 untouched) | Defending against clients that control more than a `/64` |
 | `KeyByHeader(name)` | Rate limits by HTTP header value (e.g., `X-API-Key`) | API keys or tokens validated **before** the rate limiter |
 | `KeyByUserID(header)` | Uses User ID header with fallback to `KeyByIP` | Authenticated user sessions |

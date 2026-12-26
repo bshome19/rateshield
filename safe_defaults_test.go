@@ -196,3 +196,49 @@ func TestKeyByUserAndEndpoint_UserCannotMatchAnIP(t *testing.T) {
 		t.Errorf("anonymous client and user share key %q", a)
 	}
 }
+
+// Behind a proxy, IPv6 clients must be grouped by /64 unless configured otherwise, as in KeyByIP.
+func TestTrustedIPExtractors_GroupIPv6BySubnet(t *testing.T) {
+	const (
+		proxy  = "10.0.0.5:8080"
+		client = "2001:db8:1:2::1"
+	)
+	build := func(cfg TrustedIPConfig) KeyExtractor {
+		t.Helper()
+		ext, err := NewTrustedIPExtractor(cfg)
+		if err != nil {
+			t.Fatalf("NewTrustedIPExtractor(%+v): %v", cfg, err)
+		}
+		return ext
+	}
+	lan := []string{"10.0.0.0/8"}
+	proxies := build(TrustedIPConfig{TrustedProxies: lan})
+	tests := []struct {
+		name                    string
+		ext                     KeyExtractor
+		remoteAddr, header, val string
+		want                    string
+	}{
+		{"hops", KeyByTrustedHops(1), proxy, "X-Forwarded-For", client, "2001:db8:1:2::/64"},
+		{"hops, real IP header", KeyByTrustedHops(1), proxy, "X-Real-IP", client, "2001:db8:1:2::/64"},
+		{"hops, no header", KeyByTrustedHops(1), "[" + client + "]:1", "", "", "2001:db8:1:2::/64"},
+		{"invalid hops", KeyByTrustedHops(0), "[" + client + "]:1", "", "", "2001:db8:1:2::/64"},
+		{"proxies", proxies, proxy, "X-Forwarded-For", client, "2001:db8:1:2::/64"},
+		{"proxies, untrusted peer", proxies, "[" + client + "]:1", "", "", "2001:db8:1:2::/64"},
+		{"proxies, IPv4 client", proxies, proxy, "X-Forwarded-For", "192.0.2.1", "192.0.2.1"},
+		{"wider prefix", build(TrustedIPConfig{TrustedProxies: lan, IPv6PrefixBits: 48}), proxy, "X-Forwarded-For", client, "2001:db8:1::/48"},
+		{"exact address", build(TrustedIPConfig{TrustedHops: 1, IPv6PrefixBits: 128}), proxy, "X-Forwarded-For", client, client + "/128"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+			r.RemoteAddr = tt.remoteAddr
+			if tt.header != "" {
+				r.Header.Set(tt.header, tt.val)
+			}
+			if got := tt.ext(r); got != tt.want {
+				t.Errorf("key = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
