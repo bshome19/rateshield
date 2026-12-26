@@ -5,7 +5,7 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-26
 
 ### Added
 - `NewMulti` combines several limiters into one that allows a request only if all of them do, such as 10 per second and 1,000 per day. It works with every middleware. Limiters are checked in the order given until one denies the request, so put the shortest window first. With Redis, each limiter adds a round trip.
