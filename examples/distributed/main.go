@@ -1,10 +1,10 @@
+// Command distributed limits requests through Redis and keeps limiting from memory while Redis is
+// down. README.md in this directory shows how to try it.
 package main
 
 import (
-	"context"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"time"
@@ -16,6 +16,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// servers is how many copies of this program share the limit.
+const servers = 2
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
@@ -23,139 +26,85 @@ func main() {
 }
 
 func run() error {
-	// Get Redis URL from environment or use default
-	redisURL := os.Getenv("REDIS_URL")
-	if redisURL == "" {
-		redisURL = "localhost:6379"
-	}
-
-	// Get port from environment or use default
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
-
-	var limiter rateshield.Limiter
-	var storeName string
-
-	// Try to connect to Redis with minimal retries
-	rdb := redis.NewClient(&redis.Options{
-		Addr:         redisURL,
-		DialTimeout:  1 * time.Second,
-		ReadTimeout:  1 * time.Second,
-		WriteTimeout: 1 * time.Second,
-		PoolSize:     5,
-		MaxRetries:   0,
+	redisStore, err := rstore.New(rstore.Config{
+		Client: redis.NewClient(&redis.Options{
+			Addr: env("REDIS_ADDR", "localhost:6379"),
+			// Fail fast: until the circuit breaker opens, requests wait for these.
+			DialTimeout:   200 * time.Millisecond,
+			ReadTimeout:   200 * time.Millisecond,
+			WriteTimeout:  200 * time.Millisecond,
+			DialerRetries: 1,  // one attempt; the default is 5
+			MaxRetries:    -1, // no retries; 0 means the default of 3
+		}),
+		Prefix: "rateshield:demo:",
 	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err := rdb.Ping(ctx).Err()
-	cancel()
-
 	if err != nil {
-		fmt.Println("⚠️  Redis not available")
-		fmt.Println("📦 Falling back to in-memory store")
-		fmt.Println()
-		fmt.Println("💡 To use Redis, either:")
-		fmt.Println("   1. Install: sudo apt install redis-server && sudo systemctl start redis-server")
-		fmt.Println("   2. Docker:  docker run -d -p 6379:6379 redis:latest")
-		fmt.Println()
-
-		_ = rdb.Close()
-
-		memStore := store.NewMemory()
-		storeName = "In-Memory"
-
-		limiter, err = rateshield.NewSlidingWindowLog(rateshield.SlidingWindowLogConfig{
-			Limit:  100,
-			Window: time.Minute,
-			Store:  memStore,
-		})
-		if err != nil {
-			_ = memStore.Close()
-			return fmt.Errorf("failed to create limiter: %w", err)
-		}
-		defer func() { _ = memStore.Close() }()
-	} else {
-		fmt.Println("✅ Connected to Redis at", redisURL)
-		storeName = "Redis"
-
-		redisStore, err := rstore.New(rstore.Config{
-			Client: rdb,
-			Prefix: "rateshield:demo:",
-		})
-		if err != nil {
-			_ = rdb.Close()
-			return fmt.Errorf("failed to create Redis store: %w", err)
-		}
-
-		limiter, err = rateshield.NewSlidingWindowLog(rateshield.SlidingWindowLogConfig{
-			Limit:  100,
-			Window: time.Minute,
-			Store:  redisStore,
-		})
-		if err != nil {
-			_ = redisStore.Close()
-			return fmt.Errorf("failed to create limiter: %w", err)
-		}
-		defer func() { _ = redisStore.Close() }()
+		return fmt.Errorf("create Redis store: %w", err)
 	}
 
-	// Create HTTP server
+	resilient, err := store.NewFallback(store.FallbackConfig{
+		Primary: redisStore,
+		Secondary: store.NewMemoryWithConfig(store.MemoryConfig{
+			MaxEntries: 100_000, // bounds memory use
+		}),
+		FallbackScaleFactor: 1.0 / servers, // together, the servers still allow the full limit
+	})
+	if err != nil {
+		_ = redisStore.Close()
+		return fmt.Errorf("create fallback store: %w", err)
+	}
+	defer func() { _ = resilient.Close() }() // also closes both stores
+	go logStateChanges(resilient)
+
+	// Each client IP gets 20 requests per 10 seconds, counted across all servers.
+	limiter, err := rateshield.New(
+		rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
+		rateshield.WithLimit(20),
+		rateshield.WithWindow(10*time.Second),
+		rateshield.WithStore(resilient),
+	)
+	if err != nil {
+		return fmt.Errorf("create limiter: %w", err)
+	}
+
 	mux := http.NewServeMux()
-
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"message": "Hello from rateshield!", "store": "%s"}`, storeName)
+		_, _ = fmt.Fprintln(w, "hello")
 	})
 
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status": "ok"}`))
-	})
-
-	// Apply middleware
-	handler := middleware.Stdlib(middleware.Config{
-		Limiter:      limiter,
-		KeyExtractor: rateshield.KeyByIP,
-		Skip: func(r *http.Request) bool {
-			return r.URL.Path == "/health"
-		},
-	})(mux)
-
-	// Create listener FIRST to check if port is available
-	addr := ":" + port
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		// Port is in use, try to find another
-		fmt.Printf("⚠️  Port %s is in use, finding available port...\n", port)
-		listener, err = net.Listen("tcp", ":0") // :0 means any available port
-		if err != nil {
-			return fmt.Errorf("failed to find available port: %w", err)
-		}
-	}
-
-	// Get the actual port we're listening on
-	actualPort := listener.Addr().(*net.TCPAddr).Port
-
-	fmt.Println()
-	fmt.Printf("🚦 Rate limiter starting with %s store\n", storeName)
-	fmt.Printf("🌐 Server running on http://localhost:%d\n", actualPort)
-	fmt.Println()
-	fmt.Println("Try these commands:")
-	fmt.Printf("  curl http://localhost:%d/\n", actualPort)
-	fmt.Printf("  curl http://localhost:%d/health\n", actualPort)
-	fmt.Println()
-	fmt.Println("Press Ctrl+C to stop the server")
-	fmt.Println()
-
-	// Use the listener we already created with explicit ReadHeaderTimeout.
+	addr := "localhost:" + env("PORT", "8081")
 	srv := &http.Server{
-		Handler:           handler,
+		Addr:              addr,
+		Handler:           middleware.StdlibSimple(limiter)(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	if err := srv.Serve(listener); err != nil {
-		return fmt.Errorf("server failed: %w", err)
+	log.Printf("listening on http://%s", addr)
+	return srv.ListenAndServe()
+}
+
+// logStateChanges reports when the circuit breaker switches between Redis and memory.
+func logStateChanges(fs *store.FallbackStore) {
+	last := store.CircuitClosed
+	for range time.Tick(50 * time.Millisecond) {
+		state := fs.BreakerState()
+		if state == last {
+			continue
+		}
+		last = state
+		switch state {
+		case store.CircuitClosed:
+			log.Print("Redis is back: sharing limits again")
+		case store.CircuitOpen:
+			log.Print("Redis is down: limiting from memory")
+		case store.CircuitHalfOpen:
+			log.Print("trying Redis again")
+		}
 	}
-	return nil
+}
+
+func env(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
 }

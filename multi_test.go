@@ -285,28 +285,3 @@ func TestMulti_AllowDoesNotAllocate(t *testing.T) {
 		t.Errorf("Allow allocates %v times, want 0", allocs)
 	}
 }
-
-func ExampleNewMulti() {
-	perSecond, err := New(WithRate(10), WithCapacity(10))
-	if err != nil {
-		panic(err)
-	}
-	perDay, err := New(WithAlgorithm(FixedWindowAlgorithm), WithLimit(1000), WithWindow(24*time.Hour))
-	if err != nil {
-		panic(err)
-	}
-
-	// Shortest window first, so requests over the per-second limit do not use up the daily quota.
-	limiter, err := NewMulti(perSecond, perDay)
-	if err != nil {
-		panic(err)
-	}
-	defer func() { _ = limiter.Close() }()
-
-	res, err := limiter.AllowN(context.Background(), "user-123", 4)
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println(res.Allowed, res.Remaining, res.Limit)
-	// Output: true 6 10
-}

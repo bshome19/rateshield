@@ -211,11 +211,11 @@ limiter, err := rateshield.New(
 2. After 5 failures in a row, requests skip Redis, so they no longer wait for it to time out.
 3. After 5 seconds, one request at a time tries Redis again. Two successes in a row switch back to it.
 
-Change these numbers with `FailureThreshold`, `Cooldown` and `SuccessThreshold`.
+Change these numbers with `FailureThreshold`, `Cooldown` and `SuccessThreshold`. To see it happen, [run the demo](examples/distributed/README.md) with Docker.
 
 - **Set `FallbackScaleFactor` to `1.0 / servers`.** Without it, each server allows the full limit, so 4 servers together allow 4 times as much. A scaled limit never goes below 1.
 - **Counts don't carry over.** The in-memory store starts empty, so a client can get some extra requests at the switch.
-- **Give the Redis client short timeouts.** Until the breaker opens, each failing request waits for them.
+- **Give the Redis client short timeouts and no retries.** Until the breaker opens, each failing request waits for them: 5 seconds with go-redis defaults if Redis hangs. See [the settings we suggest](store/redis/README.md#make-the-client-fail-fast).
 - **Client disconnects don't count as failures.** A canceled request context never trips the breaker.
 
 Without `NewFallback`, the middleware's `FailStrategy` decides what happens when the store fails. `FailOpen`, the default, lets requests through. Use `FailClosed` for login, one-time code, password reset and payment endpoints, so an outage can't be used to get around the limit; blocked requests get a `503`.

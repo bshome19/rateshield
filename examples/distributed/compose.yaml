@@ -1,0 +1,6 @@
+# Redis for the failover demo. See README.md.
+services:
+  redis:
+    image: redis:8-alpine
+    ports:
+      - "127.0.0.1:6379:6379"

@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Runnable examples on pkg.go.dev for basic use, middleware, limits per customer, Redis and failover, and a README for each sub-module.
+- The `examples/distributed` demo now shows Redis failover between two servers, with a Docker Compose file. It reads `REDIS_ADDR` instead of `REDIS_URL`.
+
 ### Fixed
-- **Security (docs):** the advice for Fiber behind a proxy was incomplete. With `ProxyHeader` set to `X-Forwarded-For`, clients can still get around limits by sending that header themselves, even with `EnableTrustedProxyCheck` and `TrustedProxies`, if the proxy appends to it. Use a header your proxy always overwrites, such as `X-Real-IP`.
+- **Security (docs):** the advice for Fiber behind a proxy was incomplete. With `ProxyHeader` set to `X-Forwarded-For`, clients can still get around limits by sending that header themselves, even with `EnableTrustedProxyCheck` and `TrustedProxies`, if the proxy appends to it. Use a header your proxy always overwrites, such as `X-Real-IP`. The `KeyExtractor` comment in `middleware/fiber` is corrected too.
+- Docs: the Redis client settings we suggest now turn off go-redis retries. With the defaults, each request before the circuit breaker opened could wait 5 seconds or more for a Redis that hangs.
 
 ## [0.6.0] - 2026-12-26
 
