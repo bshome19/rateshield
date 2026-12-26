@@ -5,12 +5,18 @@ import (
 )
 
 // SlidingWindow implements the sliding window log rate limiting algorithm.
-type SlidingWindow = rateshield.SlidingWindow
+//
+// Deprecated: use rateshield.SlidingWindowLog. It will be removed in v1.0.0.
+type SlidingWindow = rateshield.SlidingWindowLog
 
 // SlidingWindowConfig holds the configuration for a SlidingWindow limiter.
-type SlidingWindowConfig = rateshield.SlidingWindowConfig
+//
+// Deprecated: use rateshield.SlidingWindowLogConfig. It will be removed in v1.0.0.
+type SlidingWindowConfig = rateshield.SlidingWindowLogConfig
 
 // NewSlidingWindow creates a new SlidingWindow rate limiter.
+//
+// Deprecated: use rateshield.NewSlidingWindowLog. It will be removed in v1.0.0.
 func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
-	return rateshield.NewSlidingWindow(cfg)
+	return rateshield.NewSlidingWindowLog(cfg)
 }

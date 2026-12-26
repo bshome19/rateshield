@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	rfiber "github.com/bshome19/rateshield/middleware/fiber"
 	"github.com/bshome19/rateshield/store"
 	gofiber "github.com/gofiber/fiber/v2"
@@ -16,14 +16,14 @@ func TestFiberMiddleware(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, _ := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{
+	limiter, _ := rateshield.NewFixedWindow(rateshield.FixedWindowConfig{
 		Limit:  2,
 		Window: time.Minute,
 		Store:  memStore,
 	})
 
 	app := gofiber.New()
-	app.Use(rfiber.FiberSimple(limiter))
+	app.Use(rfiber.NewSimple(limiter))
 	app.Get("/test", func(c *gofiber.Ctx) error {
 		return c.SendString("OK")
 	})

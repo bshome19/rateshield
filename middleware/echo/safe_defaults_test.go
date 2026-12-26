@@ -17,7 +17,7 @@ func TestEcho_NilLimiterPanics(t *testing.T) {
 			t.Error("a nil Limiter was accepted")
 		}
 	}()
-	recho.EchoSimple(nil)
+	recho.NewSimple(nil)
 }
 
 func newLimiter(t *testing.T, limit int64) rateshield.Limiter {
@@ -37,7 +37,7 @@ func newLimiter(t *testing.T, limit int64) rateshield.Limiter {
 // Leaving out the header a limit is keyed by must not lift the limit.
 func TestEcho_EmptyKeyFallsBackToClientIP(t *testing.T) {
 	e := labstackecho.New()
-	e.Use(recho.Echo(recho.EchoConfig{Limiter: newLimiter(t, 1), KeyExtractor: recho.EchoKeyByHeader("X-API-Key")}))
+	e.Use(recho.New(recho.Config{Limiter: newLimiter(t, 1), KeyExtractor: recho.KeyByHeader("X-API-Key")}))
 	e.GET("/", func(c labstackecho.Context) error { return c.NoContent(http.StatusOK) })
 	for i, want := range []int{200, 429} {
 		w := httptest.NewRecorder()

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/store"
 	rstore "github.com/bshome19/rateshield/store/redis"
 	"github.com/redis/go-redis/v9"
@@ -20,7 +20,7 @@ func TestE2E_HighConcurrencyStress(t *testing.T) {
 	defer func() { _ = memStore.Close() }()
 
 	// Capacity 5000, 1000/sec refill rate
-	limiter, err := algorithms.NewTokenBucket(algorithms.TokenBucketConfig{
+	limiter, err := rateshield.NewTokenBucket(rateshield.TokenBucketConfig{
 		Rate:     1000,
 		Capacity: 5000,
 		Store:    memStore,
@@ -89,7 +89,7 @@ func TestE2E_DistributedRedisStress(t *testing.T) {
 	}
 	defer func() { _ = rStore.Close() }()
 
-	limiter, err := algorithms.NewSlidingWindowCounter(algorithms.SlidingWindowCounterConfig{
+	limiter, err := rateshield.NewSlidingWindowCounter(rateshield.SlidingWindowCounterConfig{
 		Limit:  1000,
 		Window: time.Minute,
 		Store:  rStore,

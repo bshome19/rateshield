@@ -17,7 +17,7 @@ func TestGin_NilLimiterPanics(t *testing.T) {
 			t.Error("a nil Limiter was accepted")
 		}
 	}()
-	rgin.GinSimple(nil)
+	rgin.NewSimple(nil)
 }
 
 func newLimiter(t *testing.T, limit int64) rateshield.Limiter {
@@ -38,7 +38,7 @@ func newLimiter(t *testing.T, limit int64) rateshield.Limiter {
 func TestGin_EmptyKeyFallsBackToClientIP(t *testing.T) {
 	gingonic.SetMode(gingonic.TestMode)
 	r := gingonic.New()
-	r.Use(rgin.Gin(rgin.GinConfig{Limiter: newLimiter(t, 1), KeyExtractor: rateshield.KeyByHeader("X-API-Key")}))
+	r.Use(rgin.New(rgin.Config{Limiter: newLimiter(t, 1), KeyExtractor: rgin.KeyFromRequest(rateshield.KeyByHeader("X-API-Key"))}))
 	r.GET("/", func(c *gingonic.Context) { c.Status(http.StatusOK) })
 	for i, want := range []int{200, 429} {
 		w := httptest.NewRecorder()

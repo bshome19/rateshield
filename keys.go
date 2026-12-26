@@ -16,13 +16,13 @@ const ipv6ClientBits = 64
 
 // KeyByIP extracts the direct client TCP IP address (RemoteAddr with port stripped).
 // IPv6 addresses are grouped by /64 (e.g., "2001:db8:1:2::/64"), because one client normally
-// controls a whole /64 and could otherwise evade limits by changing address. Use KeyByRealIP
+// controls a whole /64 and could otherwise evade limits by changing address. Use KeyByExactIP
 // for exact addresses, or KeyByIPv6Prefix for another prefix length.
 // To prevent X-Forwarded-For / X-Real-IP spoofing, forwarding headers are NOT trusted
 // by default. When running behind a reverse proxy, use NewTrustedIPExtractor with
 // explicit TrustedProxies / TrustedProxyPrefixes or KeyByTrustedHops.
 func KeyByIP(r *http.Request) string {
-	ip := KeyByRealIP(r)
+	ip := KeyByExactIP(r)
 	if strings.IndexByte(ip, ':') < 0 {
 		return ip // not IPv6
 	}
@@ -70,10 +70,9 @@ func KeyByUserAndEndpoint(userHeader string) KeyExtractor {
 	}
 }
 
-// KeyByRealIP extracts the rate limit key from the direct TCP connection IP (RemoteAddr).
-// Use this when your reverse proxy is NOT configured to strip/rewrite X-Forwarded-For,
-// or when you want to rate-limit by the actual connecting network address to prevent IP spoofing.
-func KeyByRealIP(r *http.Request) string {
+// KeyByExactIP extracts the direct client TCP IP address like KeyByIP, but keeps exact IPv6 addresses
+// instead of grouping them by /64. It ignores X-Forwarded-For and X-Real-IP.
+func KeyByExactIP(r *http.Request) string {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -138,7 +137,7 @@ func NewTrustedIPExtractor(cfg TrustedIPConfig) (KeyExtractor, error) {
 		ipv6Bits = ipv6ClientBits
 	}
 	return func(r *http.Request) string {
-		rawPeer := KeyByRealIP(r)
+		rawPeer := KeyByExactIP(r)
 		peer := parseAddrString(rawPeer)
 
 		// Explicit CIDR mode: only trust forwarding headers when direct TCP peer is trusted.
@@ -220,10 +219,10 @@ func MaskIPv6(raw string, prefixBits int) string {
 }
 
 // KeyByIPv6Prefix wraps a KeyExtractor so any extracted IPv6 address is masked to prefixBits
-// (e.g., 48). If base is nil, the exact direct client address (KeyByRealIP) is masked.
+// (e.g., 48). If base is nil, the exact direct client address (KeyByExactIP) is masked.
 func KeyByIPv6Prefix(prefixBits int, base KeyExtractor) KeyExtractor {
 	if base == nil {
-		base = KeyByRealIP
+		base = KeyByExactIP
 	}
 	if prefixBits <= 0 || prefixBits > 128 {
 		return base

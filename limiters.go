@@ -436,8 +436,8 @@ func (swc *SlidingWindowCounter) ownStore() { swc.ownsStore = true }
 // Sliding Window Log Limiter
 // ==========================================
 
-// SlidingWindowConfig holds the configuration for a SlidingWindow limiter.
-type SlidingWindowConfig struct {
+// SlidingWindowLogConfig holds the configuration for a SlidingWindowLog limiter.
+type SlidingWindowLogConfig struct {
 	// Limit is the maximum number of requests allowed per window.
 	Limit int64
 
@@ -461,8 +461,8 @@ type SlidingWindowConfig struct {
 	Name string
 }
 
-// SlidingWindow implements the sliding window log rate limiting algorithm.
-type SlidingWindow struct {
+// SlidingWindowLog implements the sliding window log rate limiting algorithm.
+type SlidingWindowLog struct {
 	keyPrefix      string
 	limit          int64
 	window         time.Duration
@@ -473,8 +473,8 @@ type SlidingWindow struct {
 	ownsStore      bool
 }
 
-// NewSlidingWindow creates a new SlidingWindow rate limiter.
-func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
+// NewSlidingWindowLog creates a new SlidingWindowLog rate limiter.
+func NewSlidingWindowLog(cfg SlidingWindowLogConfig) (*SlidingWindowLog, error) {
 	if cfg.Limit <= 0 || cfg.Window <= 0 || cfg.TTL < 0 || cfg.Store == nil {
 		return nil, ErrInvalidConfig
 	}
@@ -488,7 +488,7 @@ func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
 		ttl = defaultWindowTTL(cfg.Window)
 	}
 
-	return &SlidingWindow{
+	return &SlidingWindowLog{
 		keyPrefix:      prefix,
 		limit:          cfg.Limit,
 		window:         cfg.Window,
@@ -500,12 +500,12 @@ func NewSlidingWindow(cfg SlidingWindowConfig) (*SlidingWindow, error) {
 }
 
 // Allow checks if a single request is allowed.
-func (sw *SlidingWindow) Allow(ctx context.Context, key string) (Result, error) {
+func (sw *SlidingWindowLog) Allow(ctx context.Context, key string) (Result, error) {
 	return sw.AllowN(ctx, key, 1)
 }
 
 // AllowN checks if n requests are allowed atomically.
-func (sw *SlidingWindow) AllowN(ctx context.Context, key string, n int64) (Result, error) {
+func (sw *SlidingWindowLog) AllowN(ctx context.Context, key string, n int64) (Result, error) {
 	if err := validateAllowArgs(key, n); err != nil {
 		return Result{}, err
 	}
@@ -519,7 +519,7 @@ func (sw *SlidingWindow) AllowN(ctx context.Context, key string, n int64) (Resul
 }
 
 // Reset resets the rate limit for a key.
-func (sw *SlidingWindow) Reset(ctx context.Context, key string) error {
+func (sw *SlidingWindowLog) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
@@ -527,11 +527,11 @@ func (sw *SlidingWindow) Reset(ctx context.Context, key string) error {
 }
 
 // Close closes the store if New created it. A store supplied by the caller stays open.
-func (sw *SlidingWindow) Close() error {
+func (sw *SlidingWindowLog) Close() error {
 	if !sw.ownsStore {
 		return nil
 	}
 	return sw.store.Close()
 }
 
-func (sw *SlidingWindow) ownStore() { sw.ownsStore = true }
+func (sw *SlidingWindowLog) ownStore() { sw.ownsStore = true }

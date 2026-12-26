@@ -309,15 +309,23 @@ http.ListenAndServe(":8080", handler)
 import rgin "github.com/bshome19/rateshield/middleware/gin"
 
 r := gin.Default()
-r.Use(rgin.GinSimple(limiter))
+r.Use(rgin.NewSimple(limiter))
+
+// Or limit by route parameter
+r.GET("/tenants/:id", rgin.New(rgin.Config{
+	Limiter:      limiter,
+	KeyExtractor: func(c *gin.Context) string { return "tenant:" + c.Param("id") },
+}), handler)
 ```
+
+The extractors in the next section take an `*http.Request`. With Gin, wrap them: `rgin.KeyFromRequest(rateshield.KeyByHeader("X-API-Key"))`.
 
 ### Fiber
 ```go
 import rfiber "github.com/bshome19/rateshield/middleware/fiber"
 
 app := fiber.New()
-app.Use(rfiber.FiberSimple(limiter))
+app.Use(rfiber.NewSimple(limiter))
 ```
 
 ### Echo
@@ -325,7 +333,7 @@ app.Use(rfiber.FiberSimple(limiter))
 import recho "github.com/bshome19/rateshield/middleware/echo"
 
 e := echo.New()
-e.Use(recho.EchoSimple(limiter))
+e.Use(recho.NewSimple(limiter))
 ```
 
 ### Chi
@@ -333,8 +341,29 @@ e.Use(recho.EchoSimple(limiter))
 import rchi "github.com/bshome19/rateshield/middleware/chi"
 
 r := chi.NewRouter()
-r.Use(rchi.ChiSimple(limiter))
+r.Use(rchi.NewSimple(limiter))
 ```
+
+### Custom Responses
+
+Every middleware config accepts the same handlers, using the framework's own context type:
+
+```go
+login := middleware.Stdlib(middleware.Config{
+	Limiter:      limiter,
+	FailStrategy: rateshield.FailClosed,
+	// Over the limit. The rate limit and Retry-After headers are already set. Default: JSON 429.
+	DeniedHandler: func(w http.ResponseWriter, r *http.Request, result rateshield.Result) {
+		http.Error(w, "too many login attempts", http.StatusTooManyRequests)
+	},
+	// The store failed and FailClosed blocked the request. Default: 503.
+	StoreErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+		http.Error(w, "please try again shortly", http.StatusServiceUnavailable)
+	},
+})
+```
+
+`StoreErrorHandler` requires `FailClosed`: with `FailOpen` it would never run, so creating the middleware panics.
 
 ---
 
@@ -345,7 +374,7 @@ r.Use(rchi.ChiSimple(limiter))
 | Key Extractor | Description | Recommended Use Case |
 | :--- | :--- | :--- |
 | `KeyByIP` | Reads **only** `RemoteAddr` (port stripped) and groups IPv6 by `/64`, the block one client normally controls | **Safe default** for direct internet exposure |
-| `KeyByRealIP` | Like `KeyByIP`, but keeps exact IPv6 addresses | When each IPv6 address is a separate client |
+| `KeyByExactIP` | Like `KeyByIP`, but keeps exact IPv6 addresses | When each IPv6 address is a separate client |
 | `NewTrustedIPExtractor(cfg)` | Trusts `X-Forwarded-For` / `X-Real-IP` **only** when `RemoteAddr` matches `TrustedProxies` / `TrustedProxyPrefixes`, walking right-to-left; groups IPv6 by `/64` (change with `IPv6PrefixBits`) | **Behind reverse proxy** (Nginx, ALB, Envoy, Cloudflare) |
 | `KeyByTrustedHops(hops)` | Picks the IP `hops` positions from the right of `X-Forwarded-For`; groups IPv6 by `/64` | Managed edge proxies with dynamic IPs |
 | `KeyByIPv6Prefix(48, base)` | Masks extracted IPv6 addresses to the given prefix (leaves IPv4 untouched) | Defending against clients that control more than a `/64` |
@@ -355,7 +384,7 @@ r.Use(rchi.ChiSimple(limiter))
 
 If an extractor returns an empty key, for example because the header is missing, the middleware limits by client IP instead. Use `Skip` to exempt requests.
 
-> 🔒 **Security Tip — `FailOpen` vs. `FailClosed`:** `FailOpen` prioritizes general API availability when the storage backend is unreachable. For **auth, login, OTP, password reset, and payment endpoints**, explicitly configure `FailClosed` on the middleware config to prevent brute-force bypasses during outages.
+> 🔒 **Security Tip — `FailOpen` vs. `FailClosed`:** `FailOpen` prioritizes general API availability when the storage backend is unreachable. For **auth, login, OTP, password reset, and payment endpoints**, explicitly configure `FailClosed` on the middleware config to prevent brute-force bypasses during outages. Blocked requests get a `503`.
 
 ---
 

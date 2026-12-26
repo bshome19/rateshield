@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	rgin "github.com/bshome19/rateshield/middleware/gin"
 	"github.com/bshome19/rateshield/store"
 	gingonic "github.com/gin-gonic/gin"
@@ -18,14 +18,14 @@ func TestGinMiddleware(t *testing.T) {
 	memStore := store.NewMemory()
 	defer func() { _ = memStore.Close() }()
 
-	limiter, _ := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{
+	limiter, _ := rateshield.NewFixedWindow(rateshield.FixedWindowConfig{
 		Limit:  2,
 		Window: time.Minute,
 		Store:  memStore,
 	})
 
 	r := gingonic.New()
-	r.Use(rgin.GinSimple(limiter))
+	r.Use(rgin.NewSimple(limiter))
 	r.GET("/test", func(c *gingonic.Context) {
 		c.String(http.StatusOK, "OK")
 	})

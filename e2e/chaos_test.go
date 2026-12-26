@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/bshome19/rateshield/algorithms"
+	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/store"
 	rstore "github.com/bshome19/rateshield/store/redis"
 	"github.com/redis/go-redis/v9"
@@ -53,7 +53,7 @@ func TestE2E_ChaosRedisOutageFailover(t *testing.T) {
 	}
 	defer func() { _ = fallbackStore.Close() }()
 
-	limiter, err := algorithms.NewFixedWindow(algorithms.FixedWindowConfig{
+	limiter, err := rateshield.NewFixedWindow(rateshield.FixedWindowConfig{
 		Limit:  5,
 		Window: time.Minute,
 		Store:  fallbackStore,

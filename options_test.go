@@ -100,7 +100,7 @@ func TestNew_Algorithms(t *testing.T) {
 
 	// 4. Sliding Window Log
 	swl, err := New(
-		WithAlgorithm(SlidingWindowAlgorithm),
+		WithAlgorithm(SlidingWindowLogAlgorithm),
 		WithLimit(100),
 		WithWindow(time.Minute),
 	)
