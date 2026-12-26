@@ -1,0 +1,16 @@
+# Coverage is shown on pull requests but never blocks them.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+
+# CI already posts a coverage comment.
+comment: false
+
+# Go reports import paths; map them to paths in this repository.
+fixes:
+  - "github.com/bshome19/rateshield/::"

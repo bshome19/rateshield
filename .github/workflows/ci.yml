@@ -170,6 +170,16 @@ jobs:
           go tool cover -func=coverage/root.out >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
 
+      # Must not fail the build: pull requests from forks have no token, and Codecov may be down.
+      - name: Upload Coverage to Codecov
+        if: matrix.go-version == 'stable'
+        continue-on-error: true
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/root.out,coverage/store-redis.out,coverage/middleware-gin.out,coverage/middleware-fiber.out,coverage/middleware-echo.out,coverage/middleware-chi.out
+          disable_search: true
+
       - name: Comment Coverage on PR
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && matrix.go-version == 'stable'
         uses: marocchino/sticky-pull-request-comment@v2

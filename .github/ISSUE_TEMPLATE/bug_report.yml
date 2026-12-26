@@ -1,0 +1,53 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        If a client can get around a limit, please
+        [report it privately](https://github.com/bshome19/rateshield/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you expected instead, and any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Code that shows the problem
+      description: The smallest example you can make, including how you create the limiter.
+      render: go
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rateshield version
+      description: From your go.mod. Include any sub-modules, such as store/redis.
+      placeholder: v0.6.0
+    validations:
+      required: true
+  - type: input
+    id: go
+    attributes:
+      label: Go version
+      description: The output of `go version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: store
+    attributes:
+      label: Store
+      options:
+        - In-memory
+        - Redis
+        - Redis with failover (NewFallback)
+        - Something else
+  - type: input
+    id: setup
+    attributes:
+      label: Framework and Redis version, if you use them
+      placeholder: Gin v1.12.0, Redis 8 cluster
