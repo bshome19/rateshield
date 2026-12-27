@@ -120,14 +120,14 @@ func TestKeyByHeader(t *testing.T) {
 
 	extractor := KeyByHeader("X-API-Key")
 	key := extractor(req)
-	if key != "my-api-key-123" {
-		t.Errorf("KeyByHeader() = %q, want %q", key, "my-api-key-123")
+	if key != "header:my-api-key-123" {
+		t.Errorf("KeyByHeader() = %q, want %q", key, "header:my-api-key-123")
 	}
 
 	extractor = KeyByHeader("Authorization")
 	key = extractor(req)
-	if key != "Bearer token123" {
-		t.Errorf("KeyByHeader() = %q, want %q", key, "Bearer token123")
+	if key != "header:Bearer token123" {
+		t.Errorf("KeyByHeader() = %q, want %q", key, "header:Bearer token123")
 	}
 
 	extractor = KeyByHeader("Non-Existent")

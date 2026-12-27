@@ -44,7 +44,7 @@ Requests over the limit get a `429` with a `Retry-After` header.
 
 ## Choosing what to limit by
 
-Every [rateshield key extractor](https://github.com/bshome19/rateshield#choosing-what-to-limit-by) works with Chi. `KeyByURLParam` limits by a route parameter:
+Every [rateshield key extractor](https://github.com/bshome19/rateshield#choosing-what-to-limit-by) works with Chi. `KeyByURLParam` limits by a route parameter, with the key `param:<value>`:
 
 ```go
 r.With(rchi.New(rchi.Config{

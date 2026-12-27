@@ -29,12 +29,19 @@ func KeyByIP(r *http.Request) string {
 	return MaskIPv6(ip, ipv6ClientBits)
 }
 
-// KeyByHeader returns a KeyExtractor that uses a specific header value. The middleware limits
-// requests without the header by client IP. Validate the header's value before the rate limiter:
+// headerKeyPrefix keeps header values apart from IP addresses, which are the keys of requests without the header.
+const headerKeyPrefix = "header:"
+
+// KeyByHeader returns a KeyExtractor that uses a specific header value, as "header:<value>". The middleware
+// limits requests without the header by client IP. Validate the header's value before the rate limiter:
 // a client that can send arbitrary values gets a fresh quota for each one.
 func KeyByHeader(header string) KeyExtractor {
 	return func(r *http.Request) string {
-		return r.Header.Get(header)
+		value := r.Header.Get(header)
+		if value == "" {
+			return ""
+		}
+		return headerKeyPrefix + value
 	}
 }
 
@@ -65,19 +72,31 @@ func KeyByIPAndEndpoint(r *http.Request) string {
 	return KeyByIP(r) + ":" + KeyByEndpoint(r)
 }
 
-// KeyByUserID returns a KeyExtractor that uses a user ID from a header.
+// KeyByUserID returns a KeyExtractor that uses a user ID from a header, as "user:<id>", or KeyByIP for requests
+// without one. Behind a reverse proxy, use KeyByUserIDOr: KeyByIP is the proxy's address there, so all
+// requests without a user ID would share one limit.
 func KeyByUserID(header string) KeyExtractor {
+	return KeyByUserIDOr(header, KeyByIP)
+}
+
+// KeyByUserIDOr is like KeyByUserID, but uses fallback for requests without a user ID, such as an extractor
+// from NewTrustedIPExtractor. It panics if fallback is nil; check the error from creating it.
+func KeyByUserIDOr(header string, fallback KeyExtractor) KeyExtractor {
+	if fallback == nil {
+		panic("rateshield: KeyByUserIDOr requires a non-nil fallback; check the error from creating it")
+	}
 	return func(r *http.Request) string {
 		userID := r.Header.Get(header)
 		if userID == "" {
-			return KeyByIP(r) // Fallback to IP if no user ID
+			return fallback(r)
 		}
 		return "user:" + userID
 	}
 }
 
 // KeyByUserAndEndpoint returns a KeyExtractor combining user ID (as "user:<id>") and endpoint,
-// falling back to the client IP when the header is absent.
+// falling back to the client IP when the header is absent. Behind a reverse proxy, combine KeyByUserIDOr
+// and KeyByEndpoint in your own KeyExtractor instead, for the reason given at KeyByUserID.
 func KeyByUserAndEndpoint(userHeader string) KeyExtractor {
 	byUser := KeyByUserID(userHeader)
 	return func(r *http.Request) string {
@@ -230,7 +249,8 @@ func MaskIPv6(raw string, prefixBits int) string {
 }
 
 // KeyByIPv6Prefix wraps a KeyExtractor so any extracted IPv6 address is masked to prefixBits
-// (e.g., 48). If base is nil, the exact direct client address (KeyByExactIP) is masked.
+// (e.g., 48), including addresses from KeyByHeader. If base is nil, the exact direct client address
+// (KeyByExactIP) is masked.
 func KeyByIPv6Prefix(prefixBits int, base KeyExtractor) KeyExtractor {
 	if base == nil {
 		base = KeyByExactIP
@@ -239,7 +259,11 @@ func KeyByIPv6Prefix(prefixBits int, base KeyExtractor) KeyExtractor {
 		return base
 	}
 	return func(r *http.Request) string {
-		return MaskIPv6(base(r), prefixBits)
+		key := base(r)
+		if addr, ok := strings.CutPrefix(key, headerKeyPrefix); ok {
+			return headerKeyPrefix + MaskIPv6(addr, prefixBits)
+		}
+		return MaskIPv6(key, prefixBits)
 	}
 }
 

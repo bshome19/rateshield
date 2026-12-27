@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -157,7 +158,7 @@ func TestDeprecatedNames(t *testing.T) {
 		want     string
 	}{
 		{"FiberKeyByIP", rfiber.FiberKeyByIP(), rfiber.KeyByIP(), "0.0.0.0"},
-		{"FiberKeyByHeader", rfiber.FiberKeyByHeader("X-User"), rfiber.KeyByHeader("X-User"), "ann"},
+		{"FiberKeyByHeader", rfiber.FiberKeyByHeader("X-User"), rfiber.KeyByHeader("X-User"), "header:ann"},
 		{"FiberKeyByUserID", rfiber.FiberKeyByUserID("X-User"), rfiber.KeyByUserID("X-User"), "user:ann"},
 		{"FiberKeyByRoute", rfiber.FiberKeyByRoute(), rfiber.KeyByPath(), "GET:/users/1"},
 		{"FiberKeyByIPAndRoute", rfiber.FiberKeyByIPAndRoute(), rfiber.KeyByIPAndPath(), "0.0.0.0:GET:/users/1"},
@@ -252,8 +253,20 @@ func TestFiber_GroupsIPv6BySubnet(t *testing.T) {
 // Fiber reuses the memory behind header strings between requests on a connection, so keys
 // must be copied before a store keeps them.
 func TestFiber_KeysSurviveRequestReuse(t *testing.T) {
+	var seen []string // hooks may keep the key too, for example to log it later
+	limiter, err := rateshield.New(
+		rateshield.WithAlgorithm(rateshield.FixedWindowAlgorithm),
+		rateshield.WithLimit(1),
+		rateshield.WithWindow(24*time.Hour),
+		rateshield.WithHooks(rateshield.Hooks{OnAllow: func(_ context.Context, key string, _ rateshield.Result) { seen = append(seen, key) }}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = limiter.Close() }()
 	app := gofiber.New(gofiber.Config{DisableStartupMessage: true})
-	app.Use(rfiber.New(rfiber.Config{Limiter: newLimiter(t, 1), KeyExtractor: rfiber.KeyByHeader("X-API-Key")}))
+	rawHeader := func(c *gofiber.Ctx) string { return c.Get("X-API-Key") } // shares Fiber's memory
+	app.Use(rfiber.New(rfiber.Config{Limiter: limiter, KeyExtractor: rawHeader}))
 	app.Get("/", func(c *gofiber.Ctx) error { return c.SendStatus(http.StatusOK) })
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -295,6 +308,9 @@ func TestFiber_KeysSurviveRequestReuse(t *testing.T) {
 		if got := send(step.conn, step.key); got != step.want {
 			t.Errorf("%s: status %d, want %d", step.key, got, step.want)
 		}
+	}
+	if want := []string{"client-a", "client-b"}; !slices.Equal(seen, want) {
+		t.Errorf("hooks kept the keys %q, want %q", seen, want)
 	}
 }
 
@@ -411,6 +427,20 @@ func TestFiber_DoneUserContext(t *testing.T) {
 		app.Get("/", func(*gofiber.Ctx) error { served = true; return nil })
 		if got := fiberStatus(t, app, nil); got != tt.want || served != tt.wantServed {
 			t.Errorf("%s: status=%d served=%v, want %d and %v", tt.name, got, served, tt.want, tt.wantServed)
+		}
+	}
+}
+
+// A header value must not match the key of a client that is limited by IP. app.Test uses 0.0.0.0.
+func TestHeaderKeys_CannotUseUpAnIPsLimit(t *testing.T) {
+	for name, extract := range map[string]func(*gofiber.Ctx) string{"KeyByHeader": rfiber.KeyByHeader("X-Key"), "KeyByUserID": rfiber.KeyByUserID("X-Key")} {
+		app := gofiber.New()
+		app.Use(rfiber.New(rfiber.Config{Limiter: newLimiter(t, 1), KeyExtractor: extract}))
+		app.Get("/", func(*gofiber.Ctx) error { return nil })
+		for _, value := range []string{"0.0.0.0", ""} {
+			if got := fiberStatus(t, app, map[string]string{"X-Key": value}); got != http.StatusOK {
+				t.Errorf("%s: header %q: status %d, want 200", name, value, got)
+			}
 		}
 	}
 }

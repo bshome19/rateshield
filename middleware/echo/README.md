@@ -49,8 +49,8 @@ Requests over the limit get a `429` with a `Retry-After` header.
 | `KeyByIP()` | Client IP (the default) |
 | `KeyByRoute()` | Method and route template, such as `GET /users/:id` |
 | `KeyByIPAndRoute()` | Client IP, method and route template |
-| `KeyByParam("id")` | A route parameter |
-| `KeyByHeader("X-API-Key")` | A header; check its value before the rate limiter |
+| `KeyByParam("id")` | A route parameter, as `param:<value>` |
+| `KeyByHeader("X-API-Key")` | A header, as `header:<value>`; check its value before the rate limiter |
 | `KeyByUserID("X-User-ID")` | A user ID header, or the client IP without one |
 
 ## Behind a proxy
