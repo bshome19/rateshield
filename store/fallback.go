@@ -62,6 +62,17 @@ type FallbackConfig struct {
 	// FailureThreshold is the consecutive error count to trip the circuit (default: 5).
 	FailureThreshold int64
 
+	// FailureRate optionally also trips the circuit when at least this fraction of the primary's calls
+	// fails, such as 0.2 for 20%. Set it for partial outages, where some calls keep succeeding and
+	// FailureThreshold is never reached, for example when one Redis Cluster node is down or Redis is
+	// overloaded. For a cluster, choose a rate below the share of keys that one node holds. Zero, the
+	// default, turns it off; otherwise it must be in (0, 1].
+	//
+	// The rate is measured over 10-second periods and needs at least 20 calls in one, so it has no effect
+	// on a store with less traffic. While the circuit is open, all requests use Secondary, including those
+	// the primary could have served. If the problem continues, the circuit closes and opens repeatedly.
+	FailureRate float64
+
 	// SuccessThreshold is the consecutive successes in half-open state to reset (default: 2).
 	SuccessThreshold int64
 
@@ -70,7 +81,7 @@ type FallbackConfig struct {
 }
 
 // NewFallback creates a new FallbackStore equipped with an atomic circuit breaker.
-// It returns an error if Primary is nil or FallbackScaleFactor is out of range.
+// It returns an error if Primary is nil, or FallbackScaleFactor or FailureRate is out of range.
 func NewFallback(cfg FallbackConfig) (*FallbackStore, error) {
 	if cfg.Primary == nil {
 		return nil, errors.New("fallback store: Primary is required")
@@ -83,6 +94,9 @@ func NewFallback(cfg FallbackConfig) (*FallbackStore, error) {
 		return nil, fmt.Errorf("fallback store: FallbackScaleFactor %v must be greater than 0 and at most 1 "+
 			"(e.g., 0.25 for 4 replicas)", scale)
 	}
+	if !(cfg.FailureRate >= 0 && cfg.FailureRate <= 1) { // also rejects NaN
+		return nil, fmt.Errorf("fallback store: FailureRate %v must be between 0 and 1 (e.g., 0.2 for 20%%)", cfg.FailureRate)
+	}
 
 	sec := cfg.Secondary
 	if sec == nil {
@@ -91,6 +105,7 @@ func NewFallback(cfg FallbackConfig) (*FallbackStore, error) {
 
 	cb := circuit.New(circuit.Config{
 		FailureThreshold: cfg.FailureThreshold,
+		FailureRate:      cfg.FailureRate,
 		SuccessThreshold: cfg.SuccessThreshold,
 		Cooldown:         cfg.Cooldown,
 	})
@@ -390,6 +405,9 @@ func (p primaryOnly) allowWindow(ctx context.Context, req WindowRequest, allow f
 }
 
 func (p primaryOnly) Close() error { return nil }
+
+// Unwrap lets rateshield.NewMulti see that p and the FallbackStore it came from share their counts.
+func (p primaryOnly) Unwrap() Store { return p.fs }
 
 // Close closes both the primary and secondary stores.
 func (fs *FallbackStore) Close() error {

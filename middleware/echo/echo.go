@@ -135,10 +135,11 @@ func KeyByIP() func(c labstackecho.Context) string {
 	}
 }
 
-// KeyByHeader returns a key extractor that uses a header value.
+// KeyByHeader returns a key extractor that uses a header value, as "header:<value>".
 func KeyByHeader(header string) func(c labstackecho.Context) string {
+	extract := rateshield.KeyByHeader(header)
 	return func(c labstackecho.Context) string {
-		return c.Request().Header.Get(header)
+		return extract(c.Request())
 	}
 }
 
@@ -166,20 +167,22 @@ func route(c labstackecho.Context) string {
 }
 
 // KeyByUserID returns a key extractor using user ID from header, falling back to
-// direct RemoteAddr (via rateshield.KeyByIP) when the header is absent.
+// direct RemoteAddr (via rateshield.KeyByIP) when the header is absent. Behind a reverse proxy, call
+// an extractor from rateshield.KeyByUserIDOr with c.Request() instead.
 func KeyByUserID(header string) func(c labstackecho.Context) string {
+	extract := rateshield.KeyByUserID(header)
 	return func(c labstackecho.Context) string {
-		userID := c.Request().Header.Get(header)
-		if userID == "" {
-			return rateshield.KeyByIP(c.Request())
-		}
-		return "user:" + userID
+		return extract(c.Request())
 	}
 }
 
-// KeyByParam returns a key extractor using a URL parameter.
+// KeyByParam returns a key extractor using a URL parameter, as "param:<value>".
 func KeyByParam(param string) func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
-		return c.Param(param)
+		value := c.Param(param)
+		if value == "" {
+			return ""
+		}
+		return "param:" + value // so that it can't match an IP address, the key without the parameter
 	}
 }

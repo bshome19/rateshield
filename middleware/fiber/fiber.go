@@ -143,10 +143,14 @@ func KeyByIP() func(c *gofiber.Ctx) string {
 	return clientIP
 }
 
-// KeyByHeader returns a key extractor that uses a header value.
+// KeyByHeader returns a key extractor that uses a header value, as "header:<value>".
 func KeyByHeader(header string) func(c *gofiber.Ctx) string {
 	return func(c *gofiber.Ctx) string {
-		return c.Get(header)
+		value := c.Get(header)
+		if value == "" {
+			return ""
+		}
+		return "header:" + value // so that it can't match an IP address, the key without the header
 	}
 }
 

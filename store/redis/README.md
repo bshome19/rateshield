@@ -69,7 +69,7 @@ See [how failover works](https://github.com/bshome19/rateshield#when-redis-goes-
 
 ## Make the client fail fast
 
-After 5 failures in a row, requests skip Redis. Until then, each one waits for the Redis client, so its timeouts decide how much of an outage your users notice. In our test, each of those first requests waited:
+After 5 failures in a row, requests skip Redis. Set [`FailureRate`](https://github.com/bshome19/rateshield#when-redis-goes-down) if they should also skip it when only some calls fail. Until then, each one waits for the Redis client, so its timeouts decide how much of an outage your users notice. In our test, each of those first requests waited:
 
 | When Redis | go-redis defaults | Settings above |
 | :--- | ---: | ---: |

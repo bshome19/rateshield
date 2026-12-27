@@ -314,10 +314,10 @@ func TestRedisStore_HardeningRegressions(t *testing.T) {
 	}
 	foundSibling := false
 	for _, k := range mr.Keys() {
-		if strings.HasPrefix(k, "app:{prod}:user:fw:") {
+		if strings.HasPrefix(k, "app:{prod}:{user}:fw:") {
 			t.Errorf("expected key %q to be deleted by Reset(user)", k)
 		}
-		if strings.HasPrefix(k, "app:{prod}:user:other:fw:") {
+		if strings.HasPrefix(k, "app:{prod}:{user:other}:fw:") {
 			foundSibling = true
 		}
 	}

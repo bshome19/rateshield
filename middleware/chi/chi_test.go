@@ -98,8 +98,8 @@ func TestChiKeyExtractorsAndOptions(t *testing.T) {
 	uRec := httptest.NewRecorder()
 	uReq := httptest.NewRequestWithContext(t.Context(), "GET", "/users/123?user_id=999", nil)
 	r.ServeHTTP(uRec, uReq)
-	if extracted != "123" {
-		t.Errorf("expected Chi route param 123 (ignoring query 999), got %q", extracted)
+	if extracted != "param:123" {
+		t.Errorf("expected param:123 (ignoring query 999), got %q", extracted)
 	}
 }
 
@@ -202,6 +202,32 @@ func TestChi_DisconnectedClientsDoNotBypassTheLimit(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		if rec.Code != want {
 			t.Errorf("request %d: status=%d, want %d", i+1, rec.Code, want)
+		}
+	}
+}
+
+// A parameter must not match the key of a client that is limited by IP on a route without the parameter.
+func TestKeyByURLParam_CannotUseUpAnIPsLimit(t *testing.T) {
+	limiter, err := rateshield.New(
+		rateshield.WithAlgorithm(rateshield.FixedWindowAlgorithm),
+		rateshield.WithLimit(1),
+		rateshield.WithWindow(24*time.Hour),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = limiter.Close() }()
+	limit := rchi.New(rchi.Config{Limiter: limiter, KeyExtractor: rchi.KeyByURLParam("id")})
+	router := chiv5.NewRouter()
+	router.With(limit).Get("/users/{id}", func(http.ResponseWriter, *http.Request) {})
+	router.With(limit).Get("/login", func(http.ResponseWriter, *http.Request) {})
+	for _, step := range []struct{ from, path string }{{"198.51.100.1", "/users/203.0.113.8"}, {"203.0.113.8", "/login"}} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, step.path, nil)
+		req.RemoteAddr = step.from + ":1"
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s from %s: status %d, want 200", step.path, step.from, rec.Code)
 		}
 	}
 }

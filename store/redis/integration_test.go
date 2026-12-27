@@ -326,6 +326,38 @@ func TestIntegration_ClusterKeyPlacement(t *testing.T) {
 	})
 }
 
+// Keys that imitate the store's own must be ordinary keys on real Redis too, also under a prefix with a hash tag.
+func TestIntegration_CraftedKeysStayApart(t *testing.T) {
+	const window = 24 * time.Hour
+	forEachRealRedis(t, func(t *testing.T, s *Redis) {
+		awaitWindowRoom(t, s, window, 10*time.Second)
+		tagged, err := New(Config{Client: s.client, Prefix: s.prefix + "{prod}:", SkipCloseClient: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []*Redis{s, tagged} {
+			keys := craftedKeys(time.Now(), window)
+			for _, want := range []bool{true, false} {
+				for _, key := range keys {
+					for _, alg := range realAlgorithms {
+						if res, err := alg.allow(t.Context(), s, key, 1, window, 1); err != nil || res.Allowed != want {
+							t.Errorf("prefix %q, %s on %q: allowed=%v err=%v, want %v", s.prefix, alg.name, key, res.Allowed, err, want)
+						}
+					}
+				}
+			}
+			for _, key := range keys {
+				if err := s.Reset(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if left := realKeys(t, s, s.prefix); len(left) != 0 {
+				t.Errorf("prefix %q: Reset left %q", s.prefix, left)
+			}
+		}
+	})
+}
+
 // Differently named limits for one key live in different cluster slots, so each needs its own call.
 func TestIntegration_MultiEnforcesEveryLimit(t *testing.T) {
 	forEachRealRedis(t, func(t *testing.T, s *Redis) {

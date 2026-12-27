@@ -30,6 +30,16 @@ func secondsToDuration(secs float64) time.Duration {
 	return time.Duration(secs * float64(time.Second))
 }
 
+// tokenWait returns how long a bucket with fewer than n tokens needs to refill to n. Rounding can make the
+// computed time a nanosecond or so too short, so it is checked with the calculation that refills the bucket.
+func tokenWait(tokens, n, rate float64) time.Duration {
+	wait := secondsToDuration((n - tokens) / rate)
+	for step := time.Duration(1); tokens+wait.Seconds()*rate < n && wait < math.MaxInt64-step; step *= 2 {
+		wait += step
+	}
+	return wait
+}
+
 // MemoryConfig configures the sharded in-memory rate-limit store.
 type MemoryConfig struct {
 	// CleanupInterval controls how frequently expired keys are swept (default: 30s).
@@ -40,6 +50,11 @@ type MemoryConfig struct {
 	// Because capacity is split evenly with a floor of 1 entry per shard, values in 1..63 enforce
 	// an effective cap of 64 entries. When full, up to 32 sampled entries are inspected in O(1):
 	// expired keys are reclaimed first, followed by the earliest-expiring sampled key.
+	//
+	// A client whose key is removed starts again with its full limit, even if it was being blocked. Set
+	// MaxEntries well above the number of keys you expect within the TTL (1 hour by default with
+	// rateshield.New) or the window, whichever is longer, so that a client with many addresses can't easily
+	// fill the store.
 	MaxEntries int
 }
 
@@ -259,8 +274,7 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (
 				retryAfter = ttl
 			}
 		} else {
-			tokensNeeded := float64(n) - e.tokens
-			retryAfter = secondsToDuration(tokensNeeded / rate)
+			retryAfter = tokenWait(e.tokens, float64(n), rate)
 		}
 	}
 

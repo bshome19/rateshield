@@ -146,11 +146,11 @@ func TestDeprecatedNames(t *testing.T) {
 		want     string
 	}{
 		{"EchoKeyByIP", recho.EchoKeyByIP(), recho.KeyByIP(), "192.0.2.1"},
-		{"EchoKeyByHeader", recho.EchoKeyByHeader("X-User"), recho.KeyByHeader("X-User"), "ann"},
+		{"EchoKeyByHeader", recho.EchoKeyByHeader("X-User"), recho.KeyByHeader("X-User"), "header:ann"},
 		{"EchoKeyByUserID", recho.EchoKeyByUserID("X-User"), recho.KeyByUserID("X-User"), "user:ann"},
 		{"EchoKeyByPath", recho.EchoKeyByPath(), recho.KeyByRoute(), "GET:/users/:id"},
 		{"EchoKeyByIPAndPath", recho.EchoKeyByIPAndPath(), recho.KeyByIPAndRoute(), "192.0.2.1:GET:/users/:id"},
-		{"EchoKeyByParam", recho.EchoKeyByParam("id"), recho.KeyByParam("id"), "1"},
+		{"EchoKeyByParam", recho.EchoKeyByParam("id"), recho.KeyByParam("id"), "param:1"},
 	}
 	e := labstackecho.New()
 	e.Use(recho.Echo(recho.EchoConfig{Limiter: newLimiter(t, 1)}))
@@ -324,6 +324,32 @@ func TestKeyByRoute_CountsHeadAsGet(t *testing.T) {
 		}
 		if served != limit {
 			t.Errorf("%s: handler ran %d times, want %d", name, served, limit)
+		}
+	}
+}
+
+// Values that clients choose must not match the key of a client that is limited by IP.
+func TestClientValues_CannotUseUpAnIPsLimit(t *testing.T) {
+	for name, extract := range map[string]func(labstackecho.Context) string{
+		"KeyByHeader": recho.KeyByHeader("X-Key"), "KeyByParam": recho.KeyByParam("id"), "KeyByUserID": recho.KeyByUserID("X-Key"),
+	} {
+		router := labstackecho.New()
+		router.Use(recho.New(recho.Config{Limiter: newLimiter(t, 1), KeyExtractor: extract}))
+		ok := func(labstackecho.Context) error { return nil }
+		router.GET("/users/:id", ok)
+		router.GET("/login", ok)
+		for _, step := range []struct{ from, path, header string }{
+			{"198.51.100.1", "/users/203.0.113.8", "203.0.113.8"},
+			{"203.0.113.8", "/login", ""},
+		} {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, step.path, nil)
+			req.RemoteAddr = step.from + ":1"
+			req.Header.Set("X-Key", step.header)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s: %s from %s: status %d, want 200", name, step.path, step.from, rec.Code)
+			}
 		}
 	}
 }

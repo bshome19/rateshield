@@ -25,7 +25,7 @@ func NewSimple(limiter rateshield.Limiter) func(http.Handler) http.Handler {
 	})
 }
 
-// KeyByURLParam returns a key extractor that uses a Chi URL route parameter.
+// KeyByURLParam returns a key extractor that uses a Chi URL route parameter, as "param:<value>".
 // It intentionally does NOT fall back to URL query parameters, preventing query-string
 // cache-busting rate-limit bypasses when attached as middleware.
 //
@@ -34,6 +34,10 @@ func NewSimple(limiter rateshield.Limiter) func(http.Handler) http.Handler {
 // parameter is still unknown, and requests are limited by client IP instead.
 func KeyByURLParam(param string) rateshield.KeyExtractor {
 	return func(r *http.Request) string {
-		return chiv5.URLParam(r, param)
+		value := chiv5.URLParam(r, param)
+		if value == "" {
+			return ""
+		}
+		return "param:" + value // so that it can't match an IP address, the key without the parameter
 	}
 }
