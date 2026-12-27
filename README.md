@@ -189,7 +189,7 @@ if err != nil {
 resilient, err := store.NewFallback(store.FallbackConfig{
 	Primary: redisStore,
 	Secondary: store.NewMemoryWithConfig(store.MemoryConfig{
-		MaxEntries: 100_000, // bounds memory use
+		MaxEntries: 100_000, // bounds memory use; set it well above your number of clients
 	}),
 	FallbackScaleFactor: 0.25, // 4 servers, so each allows a quarter of the limit
 	OnFallback: func(ctx context.Context, key string, err error) {
@@ -213,7 +213,13 @@ limiter, err := rateshield.New(
 2. After 5 failures in a row, requests skip Redis, so they no longer wait for it to time out.
 3. After 5 seconds, one request at a time tries Redis again. Two successes in a row switch back to it.
 
-Change these numbers with `FailureThreshold`, `Cooldown` and `SuccessThreshold`. To see it happen, [run the demo](examples/distributed/README.md) with Docker.
+Change these numbers with `FailureThreshold`, `Cooldown` and `SuccessThreshold`.
+
+If only some calls fail, for example because one Redis Cluster node is down, there may never be 5 failures in a row. Set `FailureRate: 0.2` to also skip Redis when at least 20% of calls fail. Choose a rate below the share of keys that one node holds: 0.2 suits three nodes, and 0.1 suits six. In our test with one of three nodes frozen and timeouts of 100 ms, 600 requests in a row took 46 seconds without `FailureRate` and 1.1 seconds with it.
+
+`FailureRate` needs at least 20 calls within 10 seconds. It's off by default, because while Redis is skipped, all requests are counted in memory, including those Redis could have served.
+
+To see a failover happen, [run the demo](examples/distributed/README.md) with Docker.
 
 - **Set `FallbackScaleFactor` to `1.0 / servers`.** Without it, each server allows the full limit, so 4 servers together allow 4 times as much. A scaled limit never goes below 1.
 - **Counts don't carry over.** The in-memory store starts empty, so a client can get some extra requests at the switch.
@@ -268,7 +274,7 @@ If the resolver returns an unusable policy, such as `Limit: 0`, the limiter's ow
 
 ### Several limiters on one store
 
-Limiters that share a store and see the same keys (for example, both keyed by IP) need distinct names. Without them, limiters using the same algorithm consume each other's quota:
+Limiters that share a store and see the same keys (for example, both keyed by IP) need distinct names. Without them, limiters using the same algorithm consume each other's quota. Name all of them: a limiter without a name uses keys as they are, so if clients can choose its keys, one could send `login:203.0.113.8` and use up that client's quota in the limiter named `login`.
 
 ```go
 api, _ := rateshield.New(
@@ -451,6 +457,12 @@ handler := middleware.Stdlib(middleware.Config{
 })(mux)
 ```
 
+For logged-in users, pass the same extractor to `KeyByUserIDOr`, so that requests without a user ID are limited by the client's address and not the proxy's:
+
+```go
+KeyExtractor: rateshield.KeyByUserIDOr("X-User-ID", clientIP),
+```
+
 If the proxies' addresses change, use `rateshield.KeyByTrustedHops(1)`, where `1` is the number of proxies in front of your app. Only use it if clients can't reach the app without going through them.
 
 - **Chi:** the same `KeyExtractor` works in `rchi.Config`.
@@ -467,11 +479,14 @@ If the proxies' addresses change, use `rateshield.KeyByTrustedHops(1)`, where `1
 | `NewTrustedIPExtractor(cfg)` | Trusts `X-Forwarded-For` / `X-Real-IP` **only** when `RemoteAddr` matches `TrustedProxies` / `TrustedProxyPrefixes`, walking right-to-left; groups IPv6 by `/64` (change with `IPv6PrefixBits`) | **Behind reverse proxy** (Nginx, ALB, Envoy, Cloudflare) |
 | `KeyByTrustedHops(hops)` | Picks the IP `hops` positions from the right of `X-Forwarded-For`; groups IPv6 by `/64` | Managed edge proxies with dynamic IPs |
 | `KeyByIPv6Prefix(48, base)` | Masks extracted IPv6 addresses to the given prefix (leaves IPv4 untouched) | Defending against clients that control more than a `/64` |
-| `KeyByHeader(name)` | Rate limits by HTTP header value (e.g., `X-API-Key`) | API keys or tokens validated **before** the rate limiter |
-| `KeyByUserID(header)` | Uses User ID header with fallback to `KeyByIP` | Authenticated user sessions |
+| `KeyByHeader(name)` | Rate limits by HTTP header value (e.g., `X-API-Key`), with the key `header:<value>` | API keys or tokens validated **before** the rate limiter |
+| `KeyByUserID(header)` | Uses User ID header, with the key `user:<id>` and fallback to `KeyByIP` | Authenticated user sessions, without a proxy |
+| `KeyByUserIDOr(header, fallback)` | Like `KeyByUserID`, with your own fallback | Authenticated user sessions [behind a proxy](#running-behind-a-proxy) |
 | `KeyByEndpoint` | Rate limits by `METHOD:Path` (raw path; prefer router route templates for parameterized routes). `HEAD` counts as `GET`, and non-standard methods share one limit | Endpoint-level global rate limits |
 
 If an extractor returns an empty key, for example because the header is missing, the middleware limits by client IP instead. Use `Skip` to exempt requests.
+
+If you write your own extractor for a value that clients choose, add a prefix, such as `"tenant:" + id`. Otherwise a client could send another client's IP address and use up its limit.
 
 Keys longer than 256 bytes are stored as a SHA-256 hash, so clients can't fill the store with huge paths or headers. Hooks and policy resolvers still get the original key.
 

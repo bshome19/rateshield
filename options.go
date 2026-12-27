@@ -54,7 +54,8 @@ func WithAlgorithm(alg Algorithm) Option {
 // WithName namespaces the limiter's keys in its store. Limiters that share a store and may see
 // the same keys (e.g., a login limiter and an API limiter both keyed by IP) need distinct names,
 // or they consume each other's quota. Names may contain letters, digits, '-', '_' and '.'.
-// Changing a name starts its keys from a fresh quota.
+// Changing a name starts its keys from a fresh quota. Name every limiter that shares a store: one without
+// a name uses keys as they are, so a client that can choose its key could imitate a named limiter's.
 func WithName(name string) Option {
 	return func(o *options) {
 		o.name = name

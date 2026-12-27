@@ -5,6 +5,37 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-27
+
+Stops clients from using up each other's limits, and handles partial Redis outages. **Read the upgrade notes** if you use `KeyByHeader`, `KeyByParam` or `KeyByURLParam`.
+
+### Upgrade notes
+These compile without changes but behave differently:
+- **Keys from headers and route parameters:** `KeyByHeader` now returns `header:<value>`, and Echo's `KeyByParam` and Chi's `KeyByURLParam` return `param:<value>`. Update any code that uses these keys, or it will silently stop matching:
+  - A `PolicyResolver` gets the new key. `strings.HasPrefix(key, "pro_")` becomes `strings.HasPrefix(key, "header:pro_")`. Without this change, customers with their own limits fall back to the default one.
+  - `Reset(ctx, apiKey)` becomes `Reset(ctx, "header:"+apiKey)`.
+  - Hooks get the new key too, so update log filters and dashboards.
+  - Counts for these keys restart once.
+- **Redis keys:** counts restart once if your store's `Prefix` contains `{` or `}`, or for keys that do. While old and new servers run side by side, they count these keys separately.
+- **`NewMulti`** returns an error if two limiters with the same algorithm and name use a `FallbackStore` and its `PrimaryOnly()` store. Give them different names.
+
+### Security
+- **Breaking:** with `KeyByHeader`, Echo's `KeyByParam` and Chi's `KeyByURLParam`, a client could use up another client's limit by sending that client's IP address as the value, because requests without the header or parameter are limited by IP. Their keys now start with `header:` or `param:`.
+- Redis: clients that choose their own key could pick one that clashed with the store's internal keys, such as `x:swl`. Redis then returned an error, which `FailOpen` turns into a request without a limit. This mainly affected stores with `{` or `}` in `Prefix`.
+
+### Added
+- `KeyByUserIDOr(header, fallback)` limits requests without a user ID by an extractor you choose. Behind a proxy, `KeyByUserID` puts all of them under the proxy's address, so they share one limit.
+- `FallbackConfig.FailureRate` opens the circuit breaker when a share of the calls to the primary store fails, for example `0.2` for 20%. The breaker otherwise only opens after several failures in a row, so it could stay closed while one Redis Cluster node was down. It's off by default.
+
+### Fixed
+- **Breaking:** `NewMulti` didn't notice when a `FallbackStore` and its `PrimaryOnly()` store shared a quota, so each request was counted twice.
+- Token buckets could return a `RetryAfter` that was slightly too short because of rounding, so a client that waited exactly that long was denied again.
+- Redis `Reset` scans the database once instead of twice.
+
+### Documentation
+- How to choose `MaxEntries`, and what happens to blocked clients when the memory store is full.
+- Why every limiter that shares a store needs a name.
+
 ## [0.7.2] - 2026-12-27
 
 These fixes close ways for clients to get around a limit or fill the store. No code changes are needed. When you upgrade, counts restart once for the keys described below; all other keys keep theirs.
