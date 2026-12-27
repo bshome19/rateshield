@@ -3,7 +3,7 @@ module github.com/bshome19/rateshield/middleware/echo
 go 1.26.0
 
 require (
-	github.com/bshome19/rateshield v0.6.2
+	github.com/bshome19/rateshield v0.7.0
 	github.com/labstack/echo/v4 v4.16.6
 )
 
