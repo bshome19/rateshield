@@ -50,12 +50,30 @@ type Breaker struct {
 	cooldown         time.Duration
 
 	mu sync.Mutex
+
+	// The calls and failures of the current rate window, guarded by mu and only kept if failureRate > 0.
+	failureRate    float64
+	windowStart    int64
+	windowCalls    int64
+	windowFailures int64
 }
+
+const (
+	// RateWindow is the period over which FailureRate is measured.
+	RateWindow = 10 * time.Second
+
+	// RateMinCalls is the number of calls a window needs before FailureRate can trip the circuit.
+	RateMinCalls = 20
+)
 
 // Config defines options for creating a Breaker.
 type Config struct {
 	// FailureThreshold is the number of consecutive errors to trip the circuit (default: 5).
 	FailureThreshold int64
+
+	// FailureRate also trips the circuit when at least this fraction of the calls in a RateWindow failed,
+	// once there were RateMinCalls of them. Zero turns it off.
+	FailureRate float64
 
 	// SuccessThreshold is the number of consecutive successes to close the circuit (default: 2).
 	SuccessThreshold int64
@@ -81,6 +99,7 @@ func New(cfg Config) *Breaker {
 		failureThreshold: cfg.FailureThreshold,
 		successThreshold: cfg.SuccessThreshold,
 		cooldown:         cfg.Cooldown,
+		failureRate:      cfg.FailureRate,
 	}
 }
 
@@ -148,6 +167,7 @@ func (b *Breaker) ReportSuccessGen(expectedGen uint64) {
 	if st == StateClosed {
 		if atomic.LoadUint64(&b.generation) == expectedGen {
 			atomic.StoreInt64(&b.failureCount, 0)
+			b.recordCall(expectedGen, false)
 		}
 		return
 	}
@@ -210,7 +230,32 @@ func (b *Breaker) ReportFailureGen(expectedGen uint64) {
 		fails := atomic.AddInt64(&b.failureCount, 1)
 		if fails >= b.failureThreshold {
 			b.trip(expectedGen)
+			return
 		}
+		b.recordCall(expectedGen, true)
+	}
+}
+
+// recordCall counts a call made while the circuit was closed, and trips it if too many of them failed.
+func (b *Breaker) recordCall(expectedGen uint64, failed bool) {
+	if b.failureRate <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if atomic.LoadUint64(&b.generation) != expectedGen {
+		return
+	}
+	if now := b.monotonicNow(); now-b.windowStart >= int64(RateWindow) {
+		b.windowStart, b.windowCalls, b.windowFailures = now, 0, 0
+	}
+	b.windowCalls++
+	if !failed {
+		return
+	}
+	b.windowFailures++
+	if b.windowCalls >= RateMinCalls && float64(b.windowFailures)/float64(b.windowCalls) >= b.failureRate {
+		b.tripLocked()
 	}
 }
 
@@ -221,6 +266,12 @@ func (b *Breaker) trip(expectedGen uint64) {
 	if atomic.LoadUint64(&b.generation) != expectedGen {
 		return
 	}
+	b.tripLocked()
+}
+
+// tripLocked opens the circuit. The caller holds mu.
+func (b *Breaker) tripLocked() {
+	b.windowCalls, b.windowFailures = 0, 0
 
 	now := b.monotonicNow()
 	atomic.StoreInt64(&b.openUntil, now+int64(b.cooldown))

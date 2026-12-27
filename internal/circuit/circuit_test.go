@@ -1,6 +1,7 @@
 package circuit
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -253,5 +254,120 @@ func TestState_String(t *testing.T) {
 		if got := state.String(); got != want {
 			t.Errorf("State(%d) = %q, want %q", int32(state), got, want)
 		}
+	}
+}
+
+// report reports a call for each character of calls: 'x' failed, '.' succeeded.
+func report(b *Breaker, calls string) {
+	for _, c := range calls {
+		if c == 'x' {
+			b.ReportFailure()
+		} else {
+			b.ReportSuccess()
+		}
+	}
+}
+
+func TestBreaker_FailureRate(t *testing.T) {
+	third := strings.Repeat("..x", 100)
+	tests := []struct {
+		name  string
+		rate  float64
+		calls string
+		want  State
+	}{
+		{"off by default", 0, third, StateClosed},
+		{"one in three over 30%", 0.3, third, StateOpen},
+		{"one in three under 50%", 0.5, third, StateClosed},
+		{"exactly at the rate", 0.25, strings.Repeat("...x", 5), StateOpen},
+		{"too few calls", 0.25, strings.Repeat("x...", 4) + "..x", StateClosed},
+		{"consecutive failures still count", 0.9, "xxxxx", StateOpen},
+		{"rate of 1", 1, third, StateClosed},
+	}
+	for _, tt := range tests {
+		b := New(Config{FailureRate: tt.rate})
+		report(b, tt.calls)
+		if got := b.State(); got != tt.want {
+			t.Errorf("%s: state %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestBreaker_FailureRateForgetsOldCalls(t *testing.T) {
+	advance := func(b *Breaker, d time.Duration) { b.startTime = b.startTime.Add(-d) }
+
+	b := New(Config{FailureRate: 0.3})
+	report(b, strings.Repeat("..x", 6)) // 18 calls
+	advance(b, RateWindow)
+	report(b, strings.Repeat("..x", 6))
+	if got := b.State(); got != StateClosed {
+		t.Fatalf("calls from two windows were added up: state %v", got)
+	}
+
+	// Many earlier successes must not hide an outage that begins later.
+	report(b, strings.Repeat(".", 10_000))
+	advance(b, RateWindow)
+	report(b, strings.Repeat("..x", 7))
+	if got := b.State(); got != StateOpen {
+		t.Fatalf("state %v, want open", got)
+	}
+
+	// After recovering, the failures that opened the circuit no longer count.
+	advance(b, time.Minute)
+	for range 2 {
+		allowed, gen := b.AllowWithGeneration()
+		if !allowed {
+			t.Fatal("no probe was allowed after the cooldown")
+		}
+		b.ReportSuccessGen(gen)
+	}
+	report(b, strings.Repeat(".", 15)+"x")
+	if got := b.State(); got != StateClosed {
+		t.Fatalf("state after recovering %v, want closed", got)
+	}
+}
+
+// The cooldown can be shorter than RateWindow, so opening must clear the counts itself.
+func TestBreaker_FailureRateStartsAfreshAfterOpening(t *testing.T) {
+	b := New(Config{FailureRate: 0.3, Cooldown: time.Second, SuccessThreshold: 1})
+	report(b, strings.Repeat("..x", 7))
+	if got := b.State(); got != StateOpen {
+		t.Fatalf("state %v, want open", got)
+	}
+	b.startTime = b.startTime.Add(-2 * time.Second)
+	allowed, gen := b.AllowWithGeneration()
+	if !allowed {
+		t.Fatal("no probe was allowed after the cooldown")
+	}
+	b.ReportSuccessGen(gen)
+	report(b, "x")
+	if got := b.State(); got != StateClosed {
+		t.Fatalf("one failure after recovering: state %v, want closed", got)
+	}
+}
+
+func TestBreaker_FailureRateIsSafeForConcurrentUse(t *testing.T) {
+	b := New(Config{FailureRate: 0.3, FailureThreshold: 1 << 40, Cooldown: time.Hour})
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range 300 {
+				allowed, gen := b.AllowWithGeneration()
+				if !allowed {
+					return
+				}
+				if (i+j)%2 == 0 {
+					b.ReportFailureGen(gen)
+				} else {
+					b.ReportSuccessGen(gen)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if got := b.State(); got != StateOpen {
+		t.Fatalf("state %v, want open", got)
 	}
 }
