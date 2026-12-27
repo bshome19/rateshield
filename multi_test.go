@@ -285,3 +285,38 @@ func TestMulti_AllowDoesNotAllocate(t *testing.T) {
 		t.Errorf("Allow allocates %v times, want 0", allocs)
 	}
 }
+
+// A FallbackStore and its PrimaryOnly store count in the same primary, so they share quotas too.
+func TestNewMulti_RejectsAFallbackStoreAndItsPrimaryOnly(t *testing.T) {
+	fallback := func() *store.FallbackStore {
+		fs, err := store.NewFallback(store.FallbackConfig{Primary: store.NewMemory()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = fs.Close() })
+		return fs
+	}
+	limiter := func(s store.Store, name string) Limiter {
+		lim, err := New(WithStore(s), WithName(name), WithAlgorithm(FixedWindowAlgorithm), WithLimit(5), WithWindow(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lim
+	}
+	fs, other := fallback(), fallback()
+	tests := []struct {
+		name string
+		a, b Limiter
+		ok   bool
+	}{
+		{"same name", limiter(fs, "a"), limiter(fs.PrimaryOnly(), "a"), false},
+		{"both PrimaryOnly", limiter(fs.PrimaryOnly(), ""), limiter(fs.PrimaryOnly(), ""), false},
+		{"different names", limiter(fs, "a"), limiter(fs.PrimaryOnly(), "b"), true},
+		{"different fallback stores", limiter(fs, "a"), limiter(other.PrimaryOnly(), "a"), true},
+	}
+	for _, tt := range tests {
+		if _, err := NewMulti(tt.a, tt.b); (err == nil) != tt.ok || (err != nil && !errors.Is(err, ErrInvalidConfig)) {
+			t.Errorf("%s: err=%v, want ok=%v", tt.name, err, tt.ok)
+		}
+	}
+}

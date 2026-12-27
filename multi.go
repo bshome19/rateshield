@@ -31,6 +31,7 @@ var _ Limiter = (*Multi)(nil)
 //
 // NewMulti returns ErrInvalidConfig if there are no limiters, if one is nil, or if two built-in
 // limiters have the same store, algorithm and name, because they would use up each other's quota.
+// A store.FallbackStore and the store from its PrimaryOnly method count as the same store.
 // Use WithName to tell them apart.
 func NewMulti(limiters ...Limiter) (*Multi, error) {
 	if len(limiters) == 0 {
@@ -123,25 +124,33 @@ func (q quotaID) equal(other quotaID) bool {
 		q.store == other.store
 }
 
+// countingStore returns the store that holds the counts of s, which differs for FallbackStore.PrimaryOnly.
+func countingStore(s store.Store) store.Store {
+	if u, ok := s.(interface{ Unwrap() store.Store }); ok {
+		return u.Unwrap()
+	}
+	return s
+}
+
 // quotaOwner is implemented by the built-in limiters.
 type quotaOwner interface {
 	quotaIDs() []quotaID
 }
 
 func (tb *TokenBucket) quotaIDs() []quotaID {
-	return []quotaID{{tb.store, TokenBucketAlgorithm, tb.keyPrefix}}
+	return []quotaID{{countingStore(tb.store), TokenBucketAlgorithm, tb.keyPrefix}}
 }
 
 func (fw *FixedWindow) quotaIDs() []quotaID {
-	return []quotaID{{fw.store, FixedWindowAlgorithm, fw.keyPrefix}}
+	return []quotaID{{countingStore(fw.store), FixedWindowAlgorithm, fw.keyPrefix}}
 }
 
 func (swc *SlidingWindowCounter) quotaIDs() []quotaID {
-	return []quotaID{{swc.store, SlidingWindowCounterAlgorithm, swc.keyPrefix}}
+	return []quotaID{{countingStore(swc.store), SlidingWindowCounterAlgorithm, swc.keyPrefix}}
 }
 
 func (sw *SlidingWindowLog) quotaIDs() []quotaID {
-	return []quotaID{{sw.store, SlidingWindowLogAlgorithm, sw.keyPrefix}}
+	return []quotaID{{countingStore(sw.store), SlidingWindowLogAlgorithm, sw.keyPrefix}}
 }
 
 func (m *Multi) quotaIDs() []quotaID {

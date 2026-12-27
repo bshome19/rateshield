@@ -406,6 +406,9 @@ func (p primaryOnly) allowWindow(ctx context.Context, req WindowRequest, allow f
 
 func (p primaryOnly) Close() error { return nil }
 
+// Unwrap lets rateshield.NewMulti see that p and the FallbackStore it came from share their counts.
+func (p primaryOnly) Unwrap() Store { return p.fs }
+
 // Close closes both the primary and secondary stores.
 func (fs *FallbackStore) Close() error {
 	firstErr := fs.primary.Close()
