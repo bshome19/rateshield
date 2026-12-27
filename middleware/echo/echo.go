@@ -143,19 +143,26 @@ func KeyByHeader(header string) func(c labstackecho.Context) string {
 }
 
 // KeyByRoute returns a key extractor using the HTTP method and Echo's route template (c.Path()).
+// HEAD counts as GET.
 func KeyByRoute() func(c labstackecho.Context) string {
-	return func(c labstackecho.Context) string {
-		return c.Request().Method + ":" + c.Path()
-	}
+	return route
 }
 
 // KeyByIPAndRoute returns a key extractor combining direct RemoteAddr (via rateshield.KeyByIP),
-// HTTP method, and Echo's route template (c.Path()). Behind a reverse proxy, configure
+// and the method and route template from KeyByRoute. Behind a reverse proxy, configure
 // rateshield.NewTrustedIPExtractor instead.
 func KeyByIPAndRoute() func(c labstackecho.Context) string {
 	return func(c labstackecho.Context) string {
-		return rateshield.KeyByIP(c.Request()) + ":" + c.Request().Method + ":" + c.Path()
+		return rateshield.KeyByIP(c.Request()) + ":" + route(c)
 	}
+}
+
+func route(c labstackecho.Context) string {
+	method := c.Request().Method
+	if method == http.MethodHead {
+		method = http.MethodGet // otherwise HEAD would double the limit of routes that accept both
+	}
+	return method + ":" + c.Path()
 }
 
 // KeyByUserID returns a key extractor using user ID from header, falling back to

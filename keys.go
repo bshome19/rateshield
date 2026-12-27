@@ -39,10 +39,25 @@ func KeyByHeader(header string) KeyExtractor {
 }
 
 // KeyByEndpoint extracts the HTTP method and raw request path as the rate limit key.
+// HEAD counts as GET, because GET routes usually answer both. Methods that net/http has no constant for,
+// such as WebDAV's PROPFIND, share the method "OTHER", so clients can't get a new limit by making one up.
+// Routes that accept every method still allow the limit once per method.
 // Note: raw URL paths containing dynamic IDs (e.g., /users/123) cause unbounded key cardinality;
 // prefer router route templates (such as Echo's c.Path() or Chi's RouteContext) for parameterized routes.
 func KeyByEndpoint(r *http.Request) string {
-	return r.Method + ":" + r.URL.Path
+	return keyMethod(r.Method) + ":" + r.URL.Path
+}
+
+func keyMethod(method string) string {
+	switch method {
+	case http.MethodHead:
+		return http.MethodGet
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
+		http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	default:
+		return "OTHER"
+	}
 }
 
 // KeyByIPAndEndpoint combines IP and endpoint for the rate limit key.
@@ -86,7 +101,8 @@ type TrustedIPConfig struct {
 	// TrustedProxies lists proxy CIDRs or single IP addresses permitted to set X-Forwarded-For / X-Real-IP.
 	// When specified (or when TrustedProxyPrefixes is non-empty), forwarding headers are ignored unless
 	// RemoteAddr belongs to one of these prefixes, and X-Forwarded-For is scanned from right to left to
-	// find the first untrusted client IP.
+	// find the first untrusted client IP. If the scan reaches an entry that isn't an IP address, such as
+	// "unknown", the key is RemoteAddr, since the client may have written everything before that entry.
 	TrustedProxies []string
 
 	// TrustedProxyPrefixes lists pre-parsed proxy prefixes permitted to set forwarding headers.
@@ -95,6 +111,7 @@ type TrustedIPConfig struct {
 	// TrustedHops is the alternative to listing trusted proxies: selects the IP TrustedHops
 	// positions from the right of X-Forwarded-For (e.g., 1 behind a single PaaS reverse proxy such as
 	// Render or Cloudflare), preventing attackers from spoofing leftmost X-Forwarded-For values.
+	// If that entry isn't an IP address, the key is RemoteAddr.
 	TrustedHops int
 
 	// IPv6PrefixBits is the prefix length IPv6 clients are grouped by (default: 64), because one client
@@ -149,16 +166,16 @@ func NewTrustedIPExtractor(cfg TrustedIPConfig) (KeyExtractor, error) {
 				return rawPeer
 			}
 
-			if xff := joinXFFHeaders(r); xff != "" {
-				ips := parseXFFAddrs(xff)
+			if ips := parseXFFAddrs(joinXFFHeaders(r)); len(ips) > 0 {
 				for i := len(ips) - 1; i >= 0; i-- {
+					if !ips[i].IsValid() {
+						return formatAddr(peer, ipv6Bits)
+					}
 					if !isTrustedPrefix(ips[i], prefixes) {
 						return formatAddr(ips[i], ipv6Bits)
 					}
 				}
-				if len(ips) > 0 {
-					return formatAddr(ips[0], ipv6Bits)
-				}
+				return formatAddr(ips[0], ipv6Bits)
 			}
 
 			if xri := r.Header.Get("X-Real-IP"); xri != "" {
@@ -173,17 +190,11 @@ func NewTrustedIPExtractor(cfg TrustedIPConfig) (KeyExtractor, error) {
 		// Hop-count mode (e.g., managed edge proxies with dynamic proxy IPs):
 		// Walk XFF from the right and skip `hops` reverse-proxy appends.
 		if hops > 0 {
-			if xff := joinXFFHeaders(r); xff != "" {
-				ips := parseXFFAddrs(xff)
-				if len(ips) > 0 {
-					idx := len(ips) - hops
-					if idx < 0 {
-						idx = 0
-					}
-					return formatAddr(ips[idx], ipv6Bits)
+			if ips := parseXFFAddrs(joinXFFHeaders(r)); len(ips) > 0 {
+				if ip := ips[max(len(ips)-hops, 0)]; ip.IsValid() {
+					return formatAddr(ip, ipv6Bits)
 				}
-			}
-			if xri := r.Header.Get("X-Real-IP"); xri != "" {
+			} else if xri := r.Header.Get("X-Real-IP"); xri != "" {
 				if addr := parseAddrString(xri); addr.IsValid() {
 					return formatAddr(addr, ipv6Bits)
 				}
@@ -311,12 +322,13 @@ func joinXFFHeaders(r *http.Request) string {
 	}
 }
 
+// parseXFFAddrs returns the address of every non-empty entry, which is invalid if the entry isn't an IP.
 func parseXFFAddrs(header string) []netip.Addr {
 	parts := strings.Split(header, ",")
 	addrs := make([]netip.Addr, 0, len(parts))
 	for _, p := range parts {
-		if addr := parseAddrString(p); addr.IsValid() {
-			addrs = append(addrs, addr)
+		if strings.TrimSpace(p) != "" {
+			addrs = append(addrs, parseAddrString(p))
 		}
 	}
 	return addrs

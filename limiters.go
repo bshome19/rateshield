@@ -2,6 +2,8 @@ package rateshield
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"time"
@@ -33,6 +35,19 @@ func keyPrefix(name string) (string, error) {
 		}
 	}
 	return name + ":", nil
+}
+
+// maxKeyBytes is the length up to which keys are stored as they are.
+const maxKeyBytes = 256
+
+// storeKey returns the key a limiter uses in its store. Long keys are replaced by their SHA-256 hash,
+// because clients can often choose them (a path or header may be a megabyte) and could fill the store.
+func storeKey(prefix, key string) string {
+	if len(key) > maxKeyBytes {
+		sum := sha256.Sum256([]byte(key))
+		return prefix + "sha256:" + hex.EncodeToString(sum[:])
+	}
+	return prefix + key
 }
 
 // Policy defines dynamic per-key or per-tenant rate limit parameters.
@@ -201,7 +216,7 @@ func (tb *TokenBucket) AllowN(ctx context.Context, key string, n int64) (Result,
 	ttl = refill.TTL(ttl, rate, capacity)
 
 	eval, err := tb.store.AllowTokenBucket(ctx, store.TokenBucketRequest{
-		Key: tb.keyPrefix + key, Rate: rate, Capacity: capacity, Cost: n, TTL: ttl,
+		Key: storeKey(tb.keyPrefix, key), Rate: rate, Capacity: capacity, Cost: n, TTL: ttl,
 	})
 	return tb.hooks.finish(ctx, key, capacity, eval, err)
 }
@@ -211,7 +226,7 @@ func (tb *TokenBucket) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
-	return tb.store.Reset(ctx, tb.keyPrefix+key)
+	return tb.store.Reset(ctx, storeKey(tb.keyPrefix, key))
 }
 
 // Close closes the store if New created it. A store supplied by the caller stays open.
@@ -305,7 +320,7 @@ func (fw *FixedWindow) AllowN(ctx context.Context, key string, n int64) (Result,
 	limit, window, ttl := resolveWindowPolicy(ctx, fw.policyResolver, &fw.hooks, key, fw.limit, fw.window, fw.ttl)
 
 	eval, err := fw.store.AllowFixedWindow(ctx, store.WindowRequest{
-		Key: fw.keyPrefix + key, Limit: limit, Window: window, Cost: n, TTL: ttl,
+		Key: storeKey(fw.keyPrefix, key), Limit: limit, Window: window, Cost: n, TTL: ttl,
 	})
 	return fw.hooks.finish(ctx, key, limit, eval, err)
 }
@@ -315,7 +330,7 @@ func (fw *FixedWindow) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
-	return fw.store.Reset(ctx, fw.keyPrefix+key)
+	return fw.store.Reset(ctx, storeKey(fw.keyPrefix, key))
 }
 
 // Close closes the store if New created it. A store supplied by the caller stays open.
@@ -409,7 +424,7 @@ func (swc *SlidingWindowCounter) AllowN(ctx context.Context, key string, n int64
 	limit, window, ttl := resolveWindowPolicy(ctx, swc.policyResolver, &swc.hooks, key, swc.limit, swc.window, swc.ttl)
 
 	eval, err := swc.store.AllowSlidingWindowCounter(ctx, store.WindowRequest{
-		Key: swc.keyPrefix + key, Limit: limit, Window: window, Cost: n, TTL: ttl,
+		Key: storeKey(swc.keyPrefix, key), Limit: limit, Window: window, Cost: n, TTL: ttl,
 	})
 	return swc.hooks.finish(ctx, key, limit, eval, err)
 }
@@ -419,7 +434,7 @@ func (swc *SlidingWindowCounter) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
-	return swc.store.Reset(ctx, swc.keyPrefix+key)
+	return swc.store.Reset(ctx, storeKey(swc.keyPrefix, key))
 }
 
 // Close closes the store if New created it. A store supplied by the caller stays open.
@@ -513,7 +528,7 @@ func (sw *SlidingWindowLog) AllowN(ctx context.Context, key string, n int64) (Re
 	limit, window, ttl := resolveWindowPolicy(ctx, sw.policyResolver, &sw.hooks, key, sw.limit, sw.window, sw.ttl)
 
 	eval, err := sw.store.AllowSlidingWindowLog(ctx, store.WindowRequest{
-		Key: sw.keyPrefix + key, Limit: limit, Window: window, Cost: n, TTL: ttl,
+		Key: storeKey(sw.keyPrefix, key), Limit: limit, Window: window, Cost: n, TTL: ttl,
 	})
 	return sw.hooks.finish(ctx, key, limit, eval, err)
 }
@@ -523,7 +538,7 @@ func (sw *SlidingWindowLog) Reset(ctx context.Context, key string) error {
 	if key == "" {
 		return ErrInvalidKey
 	}
-	return sw.store.Reset(ctx, sw.keyPrefix+key)
+	return sw.store.Reset(ctx, storeKey(sw.keyPrefix, key))
 }
 
 // Close closes the store if New created it. A store supplied by the caller stays open.

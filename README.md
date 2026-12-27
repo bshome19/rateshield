@@ -469,9 +469,11 @@ If the proxies' addresses change, use `rateshield.KeyByTrustedHops(1)`, where `1
 | `KeyByIPv6Prefix(48, base)` | Masks extracted IPv6 addresses to the given prefix (leaves IPv4 untouched) | Defending against clients that control more than a `/64` |
 | `KeyByHeader(name)` | Rate limits by HTTP header value (e.g., `X-API-Key`) | API keys or tokens validated **before** the rate limiter |
 | `KeyByUserID(header)` | Uses User ID header with fallback to `KeyByIP` | Authenticated user sessions |
-| `KeyByEndpoint` | Rate limits by `METHOD:Path` (raw path; prefer router route templates for parameterized routes) | Endpoint-level global rate limits |
+| `KeyByEndpoint` | Rate limits by `METHOD:Path` (raw path; prefer router route templates for parameterized routes). `HEAD` counts as `GET`, and non-standard methods share one limit | Endpoint-level global rate limits |
 
 If an extractor returns an empty key, for example because the header is missing, the middleware limits by client IP instead. Use `Skip` to exempt requests.
+
+Keys longer than 256 bytes are stored as a SHA-256 hash, so clients can't fill the store with huge paths or headers. Hooks and policy resolvers still get the original key.
 
 ## Algorithms
 

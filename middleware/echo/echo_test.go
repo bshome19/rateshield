@@ -308,3 +308,22 @@ func TestEcho_DoneContext(t *testing.T) {
 		}
 	}
 }
+
+// HEAD must not get its own limit on a route that also accepts GET.
+func TestKeyByRoute_CountsHeadAsGet(t *testing.T) {
+	const limit = 3
+	for name, extract := range map[string]func(labstackecho.Context) string{"KeyByRoute": recho.KeyByRoute(), "KeyByIPAndRoute": recho.KeyByIPAndRoute()} {
+		served := 0
+		router := labstackecho.New()
+		router.Use(recho.New(recho.Config{Limiter: newLimiter(t, limit), KeyExtractor: extract}))
+		router.Any("/", func(labstackecho.Context) error { served++; return nil })
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			for range limit + 1 {
+				router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), method, "/", nil))
+			}
+		}
+		if served != limit {
+			t.Errorf("%s: handler ran %d times, want %d", name, served, limit)
+		}
+	}
+}

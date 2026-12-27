@@ -5,6 +5,7 @@ import (
 	"hash/maphash"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -157,6 +158,13 @@ func (m *Memory) ensureCapacityLocked(s *shard, now time.Time) {
 	}
 }
 
+// insert stores a new entry. It copies the key, which may be a slice of a much larger string, such as a
+// request's URL, that would otherwise stay in memory as long as the entry.
+func (s *shard) insert(k entryKey, e *memEntry) {
+	k.key = strings.Clone(k.key)
+	s.data[k] = e
+}
+
 func (m *Memory) getShard(key string) *shard {
 	idx := maphash.String(m.seed, key) & (numShards - 1)
 	return m.shards[idx]
@@ -214,7 +222,7 @@ func (m *Memory) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (
 			tokens:  float64(capacity),
 			lastUpd: now,
 		}
-		s.data[ek] = e
+		s.insert(ek, e)
 		isNew = true
 	case e.lastUpd.IsZero():
 		e.tokens = float64(capacity)
@@ -307,7 +315,7 @@ func (m *Memory) AllowFixedWindow(ctx context.Context, req WindowRequest) (EvalR
 			windowNum: currentWindowNum,
 			lastUpd:   now,
 		}
-		s.data[ek] = e
+		s.insert(ek, e)
 	} else if e.windowNum != currentWindowNum {
 		e.count = 0
 		e.windowNum = currentWindowNum
@@ -414,7 +422,7 @@ func (m *Memory) AllowSlidingWindowCounter(ctx context.Context, req WindowReques
 			windowNum: currentWindowNum,
 			lastUpd:   now,
 		}
-		s.data[ek] = e
+		s.insert(ek, e)
 	} else if e.windowNum != currentWindowNum {
 		if currentWindowNum == e.windowNum+1 {
 			e.prevCount = e.count
@@ -496,7 +504,7 @@ func (m *Memory) AllowSlidingWindowLog(ctx context.Context, req WindowRequest) (
 			requests: make([]time.Time, 0, 16),
 			lastUpd:  now,
 		}
-		s.data[ek] = e
+		s.insert(ek, e)
 	}
 
 	effectiveTTL := ttl

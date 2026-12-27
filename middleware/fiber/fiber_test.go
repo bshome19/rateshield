@@ -318,3 +318,99 @@ func TestKeyByUserID_FallsBackToClientIP(t *testing.T) {
 		}
 	}
 }
+
+// Fiber routes /login, /LOGIN and /login/ to the same handler by default, so they must share a limit.
+func TestKeyByPath_MatchesFiberRouting(t *testing.T) {
+	const limit = 3
+	variants := []string{"/login", "/LOGIN", "/Login", "/login/", "/login//", "/LoGiN/"}
+	tests := []struct {
+		name string
+		cfg  gofiber.Config
+	}{
+		{"default", gofiber.Config{}},
+		{"case sensitive", gofiber.Config{CaseSensitive: true}},
+		{"strict routing", gofiber.Config{StrictRouting: true}},
+		{"case sensitive and strict", gofiber.Config{CaseSensitive: true, StrictRouting: true}},
+	}
+	for _, tt := range tests {
+		for name, extract := range map[string]func(*gofiber.Ctx) string{"KeyByPath": rfiber.KeyByPath(), "KeyByIPAndPath": rfiber.KeyByIPAndPath()} {
+			served := 0
+			app := gofiber.New(tt.cfg)
+			app.Use(rfiber.New(rfiber.Config{Limiter: newLimiter(t, limit), KeyExtractor: extract}))
+			app.Get("/login", func(*gofiber.Ctx) error { served++; return nil })
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				for _, path := range variants {
+					for range limit + 1 {
+						req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
+						resp, err := app.Test(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_ = resp.Body.Close()
+					}
+				}
+			}
+			if served != limit {
+				t.Errorf("%s, %s: handler ran %d times, want %d", tt.name, name, served, limit)
+			}
+		}
+	}
+}
+
+func TestKeyByPath_KeepsDistinctRoutesApart(t *testing.T) {
+	paths := func(cfg gofiber.Config, path string) (key string) {
+		app := gofiber.New(cfg)
+		app.Use(func(c *gofiber.Ctx) error { key = rfiber.KeyByPath()(c); return nil })
+		resp, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return key
+	}
+	exact := gofiber.Config{CaseSensitive: true, StrictRouting: true}
+	tests := []struct {
+		cfg        gofiber.Config
+		path, want string
+	}{
+		{gofiber.Config{}, "/", "POST:/"},
+		{gofiber.Config{}, "/a/B/", "POST:/a/b"},
+		{gofiber.Config{CaseSensitive: true}, "/a/B/", "POST:/a/B"},
+		{gofiber.Config{StrictRouting: true}, "/a/B/", "POST:/a/b/"},
+		{exact, "/a/B/", "POST:/a/B/"},
+	}
+	for _, tt := range tests {
+		if got := paths(tt.cfg, tt.path); got != tt.want {
+			t.Errorf("CaseSensitive=%v StrictRouting=%v %s: key %q, want %q", tt.cfg.CaseSensitive, tt.cfg.StrictRouting, tt.path, got, tt.want)
+		}
+	}
+}
+
+// An app can set its own deadline or cancellation. Requests it ends before the check must not run uncounted.
+func TestFiber_DoneUserContext(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelExpired()
+	for _, tt := range []struct {
+		name       string
+		ctx        context.Context
+		strategy   rateshield.FailStrategy
+		want       int
+		wantServed bool
+	}{
+		{"canceled", canceled, rateshield.FailOpen, 499, false},
+		{"deadline exceeded", expired, rateshield.FailOpen, http.StatusServiceUnavailable, false},
+		{"canceled, fail closed", canceled, rateshield.FailClosed, http.StatusServiceUnavailable, false},
+		{"only the store failed", context.Background(), rateshield.FailOpen, http.StatusOK, true},
+	} {
+		served := false
+		app := gofiber.New()
+		app.Use(func(c *gofiber.Ctx) error { c.SetUserContext(tt.ctx); return c.Next() })
+		app.Use(rfiber.New(rfiber.Config{Limiter: brokenLimiter{}, FailStrategy: tt.strategy}))
+		app.Get("/", func(*gofiber.Ctx) error { served = true; return nil })
+		if got := fiberStatus(t, app, nil); got != tt.want || served != tt.wantServed {
+			t.Errorf("%s: status=%d served=%v, want %d and %v", tt.name, got, served, tt.want, tt.wantServed)
+		}
+	}
+}
