@@ -63,6 +63,8 @@ func main() {
 }
 ```
 
+To block logins and other sensitive requests during an outage instead, give their limiter [`resilient.PrimaryOnly()`](https://github.com/bshome19/rateshield#block-some-endpoints-while-redis-is-down).
+
 See [how failover works](https://github.com/bshome19/rateshield#when-redis-goes-down), or [try it with Docker](https://github.com/bshome19/rateshield/tree/main/examples/distributed).
 
 ## Make the client fail fast

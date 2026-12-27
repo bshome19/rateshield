@@ -5,6 +5,15 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `FallbackStore.PrimaryOnly` lets you choose per endpoint what happens while Redis is down. Limiters that use it never count from memory, so with `FailClosed` they block requests, while other limiters on the same `FallbackStore` keep going. Both share one circuit breaker, so once it opens, blocked requests fail at once instead of waiting for Redis to time out. Thanks to Darshan Turakhia for the suggestion.
+- The `examples/distributed` demo has a `/login` page that is blocked while Redis is down.
+
+### Fixed
+- Docs: `FailClosed` has no effect on a limiter that uses a `FallbackStore` directly, because memory takes over and nothing fails. The documentation recommended `FailClosed` for login pages without saying so. If you use both together, switch that limiter to `PrimaryOnly`.
+
 ## [0.6.2] - 2026-12-27
 
 Fixes only: there are no API changes, and upgrading needs no changes to your code.
