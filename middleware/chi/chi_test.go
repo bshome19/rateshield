@@ -1,6 +1,7 @@
 package chi_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -142,5 +143,65 @@ func TestChiKeyByURLParam_Placement(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Clients that disconnect before the limit is checked must not reach the handler uncounted.
+func TestChi_DisconnectedClientsDoNotBypassTheLimit(t *testing.T) {
+	const limit = 3
+	served := 0
+	finished := make(chan struct{})
+	limiter, err := rateshield.New(
+		rateshield.WithAlgorithm(rateshield.FixedWindowAlgorithm),
+		rateshield.WithLimit(limit),
+		rateshield.WithWindow(24*time.Hour),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = limiter.Close() }()
+	router := chiv5.NewRouter()
+	router.Use(rchi.NewSimple(limiter))
+	router.Get("/", func(http.ResponseWriter, *http.Request) { served++ })
+	arrived := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-r.Context().Done() // the server has noticed that the client is gone
+		router.ServeHTTP(w, r)
+		finished <- struct{}{}
+	}))
+	defer srv.Close()
+
+	for range 4 * limit {
+		ctx, disconnect := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+			if err != nil {
+				return
+			}
+			if resp, err := srv.Client().Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		<-arrived
+		disconnect()
+		<-finished
+		<-done
+	}
+	if served != 0 {
+		t.Errorf("handler ran for %d of %d disconnected clients, want 0", served, 4*limit)
+	}
+
+	// Clients that stay connected still get the full limit.
+	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = "127.0.0.1:1234" // the same client IP as above
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("request %d: status=%d, want %d", i+1, rec.Code, want)
+		}
 	}
 }

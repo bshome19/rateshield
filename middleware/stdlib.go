@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -44,6 +46,10 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 					cfg.StoreErrorHandler(w, r, err)
 					return
 				}
+				if ctxErr := r.Context().Err(); ctxErr != nil {
+					w.WriteHeader(doneStatus(ctxErr))
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -60,6 +66,15 @@ func Stdlib(cfg Config) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// doneStatus is the response to a request that was not checked because its context ended first. Letting
+// it through would allow clients to avoid the limit by disconnecting early.
+func doneStatus(ctxErr error) int {
+	if errors.Is(ctxErr, context.Canceled) {
+		return 499 // client closed request, as logged by Nginx; the client never sees it
+	}
+	return http.StatusServiceUnavailable
 }
 
 // StdlibSimple is a simplified middleware that uses sensible defaults.
