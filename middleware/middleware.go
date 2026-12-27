@@ -31,7 +31,8 @@ type Config struct {
 	StoreErrorHandler func(w http.ResponseWriter, r *http.Request, err error)
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
-	// FailOpen prioritizes general availability; auth, login, OTP, and payment endpoints
+	// Requests whose context has ended, such as those from clients that disconnected, are never let
+	// through. FailOpen prioritizes general availability; auth, login, OTP, and payment endpoints
 	// should explicitly configure FailClosed. With a store.FallbackStore, FailClosed only takes
 	// effect on the store from its PrimaryOnly method.
 	FailStrategy rateshield.FailStrategy

@@ -232,3 +232,79 @@ func TestKeyByUserID_FallsBackToClientIP(t *testing.T) {
 		t.Errorf("key = %q, want the client IP", got)
 	}
 }
+
+// Clients that disconnect before the limit is checked must not reach the handler uncounted.
+func TestEcho_DisconnectedClientsDoNotBypassTheLimit(t *testing.T) {
+	const limit = 3
+	served := 0
+	finished := make(chan struct{})
+	router := labstackecho.New()
+	router.Use(recho.NewSimple(newLimiter(t, limit)))
+	router.GET("/", func(labstackecho.Context) error { served++; return nil })
+	arrived := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-r.Context().Done() // the server has noticed that the client is gone
+		router.ServeHTTP(w, r)
+		finished <- struct{}{}
+	}))
+	defer srv.Close()
+
+	for range 4 * limit {
+		ctx, disconnect := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+			if err != nil {
+				return
+			}
+			if resp, err := srv.Client().Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		<-arrived
+		disconnect()
+		<-finished
+		<-done
+	}
+	if served != 0 {
+		t.Errorf("handler ran for %d of %d disconnected clients, want 0", served, 4*limit)
+	}
+
+	// Clients that stay connected still get the full limit.
+	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.RemoteAddr = "127.0.0.1:1234" // the same client IP as above
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("request %d: status=%d, want %d", i+1, rec.Code, want)
+		}
+	}
+}
+
+func TestEcho_DoneContext(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelExpired()
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		want int
+	}{
+		{"canceled", canceled, 499},
+		{"deadline exceeded", expired, http.StatusServiceUnavailable},
+	} {
+		served := false
+		router := labstackecho.New()
+		router.Use(recho.NewSimple(brokenLimiter{}))
+		router.GET("/", func(labstackecho.Context) error { served = true; return nil })
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequestWithContext(tt.ctx, http.MethodGet, "/", nil))
+		if rec.Code != tt.want || served {
+			t.Errorf("%s: status=%d served=%v, want %d and not served", tt.name, rec.Code, served, tt.want)
+		}
+	}
+}

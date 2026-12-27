@@ -2,6 +2,8 @@
 package gin
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -32,6 +34,7 @@ type Config struct {
 	StoreErrorHandler func(c *gingonic.Context, err error)
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
+	// Requests whose context has ended, such as those from clients that disconnected, are never let through.
 	// With a store.FallbackStore, FailClosed only takes effect on the store from its PrimaryOnly method.
 	FailStrategy rateshield.FailStrategy
 
@@ -76,6 +79,10 @@ func New(cfg Config) gingonic.HandlerFunc {
 				c.Abort()
 				return
 			}
+			if ctxErr := c.Request.Context().Err(); ctxErr != nil {
+				c.AbortWithStatus(doneStatus(ctxErr))
+				return
+			}
 			c.Next()
 			return
 		}
@@ -92,6 +99,15 @@ func New(cfg Config) gingonic.HandlerFunc {
 
 		c.Next()
 	}
+}
+
+// doneStatus is the response to a request that was not checked because its context ended first. Letting
+// it through would allow clients to avoid the limit by disconnecting early.
+func doneStatus(ctxErr error) int {
+	if errors.Is(ctxErr, context.Canceled) {
+		return 499 // client closed request, as logged by Nginx; the client never sees it
+	}
+	return http.StatusServiceUnavailable
 }
 
 func defaultStoreErrorHandler(c *gingonic.Context, _ error) {

@@ -2,6 +2,8 @@
 package echo
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -30,6 +32,7 @@ type Config struct {
 	StoreErrorHandler func(c labstackecho.Context, err error) error
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
+	// Requests whose context has ended, such as those from clients that disconnected, are never let through.
 	// With a store.FallbackStore, FailClosed only takes effect on the store from its PrimaryOnly method.
 	FailStrategy rateshield.FailStrategy
 
@@ -76,6 +79,9 @@ func New(cfg Config) labstackecho.MiddlewareFunc {
 				if cfg.FailStrategy == rateshield.FailClosed {
 					return cfg.StoreErrorHandler(c, err)
 				}
+				if ctxErr := c.Request().Context().Err(); ctxErr != nil {
+					return c.NoContent(doneStatus(ctxErr))
+				}
 				return next(c)
 			}
 
@@ -90,6 +96,15 @@ func New(cfg Config) labstackecho.MiddlewareFunc {
 			return next(c)
 		}
 	}
+}
+
+// doneStatus is the response to a request that was not checked because its context ended first. Letting
+// it through would allow clients to avoid the limit by disconnecting early.
+func doneStatus(ctxErr error) int {
+	if errors.Is(ctxErr, context.Canceled) {
+		return 499 // client closed request, as logged by Nginx; the client never sees it
+	}
+	return http.StatusServiceUnavailable
 }
 
 func defaultStoreErrorHandler(c labstackecho.Context, _ error) error {

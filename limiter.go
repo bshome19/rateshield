@@ -11,6 +11,8 @@ type FailStrategy int
 
 const (
 	// FailOpen allows requests when store errors occur (prevents service outage). Default.
+	// The net/http, Chi, Gin and Echo middleware still stop a request whose context has ended, since
+	// clients could otherwise avoid the limit by disconnecting early.
 	FailOpen FailStrategy = iota
 
 	// FailClosed blocks requests when store errors occur (enforces strict rate limits).

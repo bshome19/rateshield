@@ -5,6 +5,13 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-27
+
+If you use the `net/http`, Chi, Gin or Echo middleware, upgrade. No code changes are needed.
+
+### Security
+- Clients could avoid a rate limit by disconnecting right after sending a request, or by resetting HTTP/2 streams. If the request was canceled before the limit was checked, the limiter returned an error, and with `FailOpen`, the default, the middleware ran the handler without counting the request. It now stops those requests: canceled ones are recorded with status `499`, and ones that ran out of time get a `503`. All earlier versions are affected. The Fiber middleware and `FailClosed` are not. If you can't upgrade yet, set `FailStrategy: rateshield.FailClosed`.
+
 ## [0.7.0] - 2026-12-27
 
 Choose per endpoint what happens while Redis is down. There are no breaking changes, and existing code behaves as before.

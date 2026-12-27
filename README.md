@@ -218,7 +218,7 @@ Change these numbers with `FailureThreshold`, `Cooldown` and `SuccessThreshold`.
 - **Set `FallbackScaleFactor` to `1.0 / servers`.** Without it, each server allows the full limit, so 4 servers together allow 4 times as much. A scaled limit never goes below 1.
 - **Counts don't carry over.** The in-memory store starts empty, so a client can get some extra requests at the switch.
 - **Give the Redis client short timeouts and no retries.** Until the breaker opens, each failing request waits for them: 5 seconds with go-redis defaults if Redis hangs. See [the settings we suggest](store/redis/README.md#make-the-client-fail-fast).
-- **Client disconnects don't count as failures.** A canceled request context never trips the breaker.
+- **Client disconnects don't count as failures.** A canceled request context never trips the breaker. If the client is gone before its limit is checked, your handler doesn't run.
 
 ### Block some endpoints while Redis is down
 
