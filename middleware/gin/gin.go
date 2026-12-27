@@ -32,6 +32,7 @@ type Config struct {
 	StoreErrorHandler func(c *gingonic.Context, err error)
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
+	// With a store.FallbackStore, FailClosed only takes effect on the store from its PrimaryOnly method.
 	FailStrategy rateshield.FailStrategy
 
 	// Skip is a function to determine if rate limiting should be skipped.

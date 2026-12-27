@@ -220,7 +220,33 @@ Change these numbers with `FailureThreshold`, `Cooldown` and `SuccessThreshold`.
 - **Give the Redis client short timeouts and no retries.** Until the breaker opens, each failing request waits for them: 5 seconds with go-redis defaults if Redis hangs. See [the settings we suggest](store/redis/README.md#make-the-client-fail-fast).
 - **Client disconnects don't count as failures.** A canceled request context never trips the breaker.
 
-Without `NewFallback`, the middleware's `FailStrategy` decides what happens when the store fails. `FailOpen`, the default, lets requests through. Use `FailClosed` for login, one-time code, password reset and payment endpoints, so an outage can't be used to get around the limit; blocked requests get a `503`.
+### Block some endpoints while Redis is down
+
+Counting from memory is right for most endpoints. For login, one-time codes, password resets and payments, you may prefer to block requests, so an outage can't be used to get around the limit. Give those limiters `resilient.PrimaryOnly()` and `FailClosed`:
+
+```go
+loginLimiter, err := rateshield.New(
+	rateshield.WithName("login"), // limiters that share a store need distinct names
+	rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
+	rateshield.WithLimit(5),
+	rateshield.WithWindow(time.Minute),
+	rateshield.WithStore(resilient.PrimaryOnly()), // never counts in memory
+)
+if err != nil {
+	log.Fatal(err)
+}
+
+login := middleware.Stdlib(middleware.Config{
+	Limiter:      loginLimiter,
+	FailStrategy: rateshield.FailClosed, // 503 while Redis is down
+})(loginHandler)
+```
+
+Both limiters share one circuit breaker, so once it opens, logins get their `503` at once instead of waiting for Redis to time out.
+
+`FailClosed` does nothing on a limiter that uses `resilient` directly: memory takes over, so nothing fails.
+
+Without `NewFallback`, `FailStrategy` alone decides what happens when the store fails. `FailOpen`, the default, lets requests through, and `FailClosed` blocks them.
 
 ### Different limits per customer
 

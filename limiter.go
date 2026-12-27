@@ -14,6 +14,8 @@ const (
 	FailOpen FailStrategy = iota
 
 	// FailClosed blocks requests when store errors occur (enforces strict rate limits).
+	// A store.FallbackStore counts in its secondary store instead of returning an error, so a limiter
+	// that must fail closed needs the store from its PrimaryOnly method.
 	FailClosed
 )
 

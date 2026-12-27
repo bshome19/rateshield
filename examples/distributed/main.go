@@ -57,25 +57,43 @@ func run() error {
 	go logStateChanges(resilient)
 
 	// Each client IP gets 20 requests per 10 seconds, counted across all servers.
-	limiter, err := rateshield.New(
+	public, err := rateshield.New(
+		rateshield.WithName("public"),
 		rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
 		rateshield.WithLimit(20),
 		rateshield.WithWindow(10*time.Second),
 		rateshield.WithStore(resilient),
 	)
 	if err != nil {
-		return fmt.Errorf("create limiter: %w", err)
+		return fmt.Errorf("create public limiter: %w", err)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	// Login is stricter, and is blocked while Redis is down instead of being limited from memory.
+	login, err := rateshield.New(
+		rateshield.WithName("login"),
+		rateshield.WithAlgorithm(rateshield.SlidingWindowCounterAlgorithm),
+		rateshield.WithLimit(5),
+		rateshield.WithWindow(10*time.Second),
+		rateshield.WithStore(resilient.PrimaryOnly()),
+	)
+	if err != nil {
+		return fmt.Errorf("create login limiter: %w", err)
+	}
+
+	hello := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintln(w, "hello")
 	})
+	mux := http.NewServeMux()
+	mux.Handle("/", middleware.StdlibSimple(public)(hello))
+	mux.Handle("/login", middleware.Stdlib(middleware.Config{
+		Limiter:      login,
+		FailStrategy: rateshield.FailClosed,
+	})(hello))
 
 	addr := "localhost:" + env("PORT", "8081")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           middleware.StdlibSimple(limiter)(mux),
+		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("listening on http://%s", addr)
@@ -95,7 +113,7 @@ func logStateChanges(fs *store.FallbackStore) {
 		case store.CircuitClosed:
 			log.Print("Redis is back: sharing limits again")
 		case store.CircuitOpen:
-			log.Print("Redis is down: limiting from memory")
+			log.Print("Redis is down: limiting from memory, blocking logins")
 		case store.CircuitHalfOpen:
 			log.Print("trying Redis again")
 		}

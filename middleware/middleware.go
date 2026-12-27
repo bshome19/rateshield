@@ -32,7 +32,8 @@ type Config struct {
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
 	// FailOpen prioritizes general availability; auth, login, OTP, and payment endpoints
-	// should explicitly configure FailClosed.
+	// should explicitly configure FailClosed. With a store.FallbackStore, FailClosed only takes
+	// effect on the store from its PrimaryOnly method.
 	FailStrategy rateshield.FailStrategy
 
 	// Skip is a function to determine if rate limiting should be skipped.

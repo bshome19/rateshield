@@ -11,13 +11,16 @@ import (
 	"github.com/bshome19/rateshield/internal/refill"
 )
 
-// ErrCircuitOpen is passed to OnFallback when traffic is diverted to the secondary
-// store because the primary circuit breaker is open.
+// ErrCircuitOpen means the primary store was skipped because the circuit breaker is open. It is passed
+// to OnFallback, and returned by the store from FallbackStore.PrimaryOnly.
 var ErrCircuitOpen = errors.New("circuit breaker open")
 
 // FallbackStore wraps a primary store (e.g. Redis) and a secondary store (e.g. In-Memory).
 // If the primary store encounters backend errors or goes down, an internal atomic circuit breaker
 // trips and immediately diverts traffic to the secondary store without blocking on timeouts.
+//
+// A failing primary is not reported as an error, so FailClosed has no effect on a limiter that uses a
+// FallbackStore directly. Give limiters that must fail closed the store from PrimaryOnly.
 type FallbackStore struct {
 	primary        Store
 	secondary      Store
@@ -322,6 +325,71 @@ func (fs *FallbackStore) allowWindow(ctx context.Context, req WindowRequest, all
 	}
 	return secRes, err
 }
+
+// PrimaryOnly returns a store that shares fs's primary store and circuit breaker but never uses the
+// secondary. While the primary is failing it returns an error, so the limiter's FailStrategy applies.
+//
+// Use it with FailClosed for endpoints that must not be served without a shared count, such as login,
+// while other endpoints use fs itself. Once the breaker is open, requests fail immediately with
+// ErrCircuitOpen instead of waiting for the primary to time out. OnPrimaryError is called for its
+// failures too, but OnFallback is not.
+//
+// Reset clears a key only in the primary. Close does nothing: close fs instead.
+func (fs *FallbackStore) PrimaryOnly() Store {
+	return primaryOnly{fs}
+}
+
+type primaryOnly struct{ fs *FallbackStore }
+
+func (p primaryOnly) Reset(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, _, err := p.fs.allowPrimary(ctx, func() (EvalResult, error) {
+		return EvalResult{}, p.fs.primary.Reset(ctx, key)
+	})
+	return err
+}
+
+func (p primaryOnly) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error) {
+	if err := ctx.Err(); err != nil {
+		return EvalResult{}, err
+	}
+	if req.Cost < 1 {
+		return EvalResult{}, ErrInvalidCost
+	}
+	res, _, err := p.fs.allowPrimary(ctx, func() (EvalResult, error) {
+		return p.fs.primary.AllowTokenBucket(ctx, req)
+	})
+	return res, err
+}
+
+func (p primaryOnly) AllowFixedWindow(ctx context.Context, req WindowRequest) (EvalResult, error) {
+	return p.allowWindow(ctx, req, Store.AllowFixedWindow)
+}
+
+func (p primaryOnly) AllowSlidingWindowCounter(ctx context.Context, req WindowRequest) (EvalResult, error) {
+	return p.allowWindow(ctx, req, Store.AllowSlidingWindowCounter)
+}
+
+func (p primaryOnly) AllowSlidingWindowLog(ctx context.Context, req WindowRequest) (EvalResult, error) {
+	return p.allowWindow(ctx, req, Store.AllowSlidingWindowLog)
+}
+
+func (p primaryOnly) allowWindow(ctx context.Context, req WindowRequest, allow func(Store, context.Context, WindowRequest) (EvalResult, error)) (EvalResult, error) {
+	if err := ctx.Err(); err != nil {
+		return EvalResult{}, err
+	}
+	if req.Cost < 1 {
+		return EvalResult{}, ErrInvalidCost
+	}
+	res, _, err := p.fs.allowPrimary(ctx, func() (EvalResult, error) {
+		return allow(p.fs.primary, ctx, req)
+	})
+	return res, err
+}
+
+func (p primaryOnly) Close() error { return nil }
 
 // Close closes both the primary and secondary stores.
 func (fs *FallbackStore) Close() error {

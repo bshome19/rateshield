@@ -1,6 +1,6 @@
 # See Redis failover for yourself
 
-Two servers share a limit of 20 requests per 10 seconds through Redis. When you stop Redis, each allows half of it from memory, so together they still allow 20.
+Two servers share a limit of 20 requests per 10 seconds through Redis. When you stop Redis, each allows half of it from memory, so together they still allow 20. Logins, which have their own limit of 5, are blocked instead.
 
 You need Go and Docker. From this directory, start Redis:
 
@@ -44,7 +44,19 @@ Send the 40 requests again. Each server now allows 10:
   20 429 limit=10
 ```
 
-After 5 failed tries, each server logs `Redis is down: limiting from memory` and stops waiting for Redis.
+After 5 failed tries, each server logs `Redis is down: limiting from memory, blocking logins` and stops waiting for Redis.
+
+Now try the login page:
+
+```bash
+for i in $(seq 5); do curl -s -o /dev/null -w '%{http_code}\n' "http://localhost:{8081,8082}/login"; done | sort | uniq -c
+```
+
+```text
+  10 503
+```
+
+Counting logins on each server would weaken a limit that protects passwords, so `/login` uses `PrimaryOnly` and `FailClosed` in [main.go](main.go).
 
 ## 3. Redis comes back
 
