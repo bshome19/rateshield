@@ -2,6 +2,8 @@
 package fiber
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/bshome19/rateshield"
 	"github.com/bshome19/rateshield/middleware"
 	gofiber "github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/utils"
 )
 
 // Config holds the configuration for Fiber rate limiting middleware.
@@ -35,6 +38,7 @@ type Config struct {
 	StoreErrorHandler func(c *gofiber.Ctx, err error) error
 
 	// FailStrategy determines behavior when limiter store fails (default: FailOpen).
+	// Requests whose c.UserContext() has ended are never let through.
 	// With a store.FallbackStore, FailClosed only takes effect on the store from its PrimaryOnly method.
 	FailStrategy rateshield.FailStrategy
 
@@ -77,6 +81,10 @@ func New(cfg Config) gofiber.Handler {
 			if cfg.FailStrategy == rateshield.FailClosed {
 				return cfg.StoreErrorHandler(c, err)
 			}
+			if ctxErr := c.UserContext().Err(); ctxErr != nil {
+				c.Status(doneStatus(ctxErr))
+				return nil
+			}
 			return c.Next()
 		}
 
@@ -101,6 +109,15 @@ func New(cfg Config) gofiber.Handler {
 // clientIP groups IPv6 clients by /64, like rateshield.KeyByIP.
 func clientIP(c *gofiber.Ctx) string {
 	return rateshield.MaskIPv6(c.IP(), 64)
+}
+
+// doneStatus is the response to a request that was not checked because its context ended first. Letting
+// it through would run it without counting it.
+func doneStatus(ctxErr error) int {
+	if errors.Is(ctxErr, context.Canceled) {
+		return 499 // client closed request, as logged by Nginx
+	}
+	return gofiber.StatusServiceUnavailable
 }
 
 func defaultStoreErrorHandler(c *gofiber.Ctx, _ error) error {
@@ -133,20 +150,37 @@ func KeyByHeader(header string) func(c *gofiber.Ctx) string {
 	}
 }
 
-// KeyByPath returns a key extractor that uses the HTTP method and raw request path (c.Path()).
+// KeyByPath returns a key extractor that uses the HTTP method and request path. HEAD counts as GET, and
+// paths that Fiber routes alike share a key: unless CaseSensitive or StrictRouting is set in
+// fiber.Config, the path is lowercased and trailing slashes are removed.
 // For parameterized routes with high ID cardinality, prefer c.Route().Path instead.
 func KeyByPath() func(c *gofiber.Ctx) string {
-	return func(c *gofiber.Ctx) string {
-		return c.Method() + ":" + c.Path()
-	}
+	return endpoint
 }
 
-// KeyByIPAndPath returns a key extractor combining client IP, HTTP method, and raw request path (c.Path()).
+// KeyByIPAndPath returns a key extractor combining the client IP with the method and path from KeyByPath.
 // For parameterized routes with high ID cardinality, prefer c.Route().Path instead.
 func KeyByIPAndPath() func(c *gofiber.Ctx) string {
 	return func(c *gofiber.Ctx) string {
-		return clientIP(c) + ":" + c.Method() + ":" + c.Path()
+		return clientIP(c) + ":" + endpoint(c)
 	}
+}
+
+// endpoint normalizes the path as Fiber's router does, so clients can't get a new limit by respelling it.
+func endpoint(c *gofiber.Ctx) string {
+	method, path, cfg := c.Method(), c.Path(), c.App().Config()
+	if method == gofiber.MethodHead {
+		method = gofiber.MethodGet // Fiber answers HEAD with the GET route
+	}
+	if !cfg.CaseSensitive {
+		path = utils.ToLower(path)
+	}
+	if !cfg.StrictRouting {
+		if path = strings.TrimRight(path, "/"); path == "" {
+			path = "/"
+		}
+	}
+	return method + ":" + path
 }
 
 // KeyByUserID returns a key extractor that uses a user ID from header.

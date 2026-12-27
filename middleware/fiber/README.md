@@ -46,7 +46,7 @@ Requests over the limit get a `429` with a `Retry-After` header.
 | Key extractor | Limits by |
 | :--- | :--- |
 | `KeyByIP()` | Client IP (the default) |
-| `KeyByPath()` | Method and path, such as `GET /users/42` |
+| `KeyByPath()` | Method and path, such as `GET:/users/42`. Paths that Fiber routes alike, such as `/login` and `/LOGIN/`, share a limit |
 | `KeyByIPAndPath()` | Client IP, method and path |
 | `KeyByHeader("X-API-Key")` | A header; check its value before the rate limiter |
 | `KeyByUserID("X-User-ID")` | A user ID header, or the client IP without one |

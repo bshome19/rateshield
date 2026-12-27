@@ -5,6 +5,19 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-27
+
+These fixes close ways for clients to get around a limit or fill the store. No code changes are needed. When you upgrade, counts restart once for the keys described below; all other keys keep theirs.
+
+### Security
+- **Fiber:** `KeyByPath` and `KeyByIPAndPath` gave `/login`, `/LOGIN` and `/login/` separate limits, although Fiber sends them all to the same handler by default. The key now follows the `CaseSensitive` and `StrictRouting` settings in your `fiber.Config`. Counts restart for paths with capital letters or a trailing slash.
+- **Fiber:** with `FailOpen`, the default, requests whose `c.UserContext()` had ended before the limit was checked ran without being counted. They now get a `503` if they ran out of time, or a `499` if they were canceled. This only affects apps that set their own context with `SetUserContext`.
+- `KeyByEndpoint`, `KeyByIPAndEndpoint` and `KeyByUserAndEndpoint` gave every made-up HTTP method its own limit, so clients could avoid the limit on routes that accept any method. Methods without a `net/http` constant, including WebDAV methods such as `PROPFIND`, now share one limit per path.
+- `HEAD` requests now count as `GET` in those extractors, in Echo's `KeyByRoute` and `KeyByIPAndRoute`, and in Fiber's `KeyByPath` and `KeyByIPAndPath`. Clients could otherwise double their limit on routes that answer both.
+- Clients could fill the store with huge keys, such as long paths or header values, even with `MaxEntries` set. Limiters now store keys longer than 256 bytes as a SHA-256 hash. Hooks, policy resolvers and `Reset` still use the original key. Counts restart for those keys.
+- The memory store kept a request's whole URL in memory if the key was cut from it, for example with Chi's `KeyByURLParam`. It now copies the key.
+- `NewTrustedIPExtractor` and `KeyByTrustedHops` skipped `X-Forwarded-For` entries that aren't IP addresses, such as `unknown`, and could then use an address the client had made up. They now use the address that opened the connection, normally your proxy's, so those clients share one limit.
+
 ## [0.7.1] - 2026-12-27
 
 If you use the `net/http`, Chi, Gin or Echo middleware, upgrade. No code changes are needed.
