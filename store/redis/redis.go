@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ const (
 type Redis struct {
 	client          goredis.UniversalClient
 	prefix          string
+	prefixHasTag    bool
 	skipCloseClient bool
 	closeOnce       sync.Once
 	closeErr        error
@@ -120,6 +122,10 @@ func New(cfg Config) (*Redis, error) {
 		if allowed == 0 and rate > 0 then
 			local needed = requested - current_tokens
 			retry_after_ms = math.ceil((needed / rate) * 1000)
+			-- Rounding can end the wait just before the refill above yields enough tokens.
+			if current_tokens + ((retry_after_ms / 1000) * rate) < requested then
+				retry_after_ms = retry_after_ms + 1
+			end
 			if retry_after_ms ~= retry_after_ms or retry_after_ms > maxDurationMs then
 				retry_after_ms = maxDurationMs
 			elseif retry_after_ms < 0 then
@@ -333,6 +339,7 @@ func New(cfg Config) (*Redis, error) {
 	return &Redis{
 		client:          cfg.Client,
 		prefix:          prefix,
+		prefixHasTag:    hasHashTag(prefix),
 		skipCloseClient: cfg.SkipCloseClient,
 		tbScript:        tbScript,
 		fwScript:        fwScript,
@@ -350,18 +357,24 @@ func fnv1aHex(s string) string {
 	return strconv.FormatUint(h, 16)
 }
 
+// hasHashTag reports whether prefix alone decides the Redis Cluster slot of the keys that start with it.
+func hasHashTag(prefix string) bool {
+	_, rest, ok := strings.Cut(prefix, "{")
+	return ok && strings.IndexByte(rest, '}') > 0
+}
+
 // baseKey wraps key in a Redis Cluster {hash_tag} so that auxiliary keys
 // (:fw:<win>, :swc:<win>, :swl, :swl:seq) always hash to the exact same slot.
+//
+// The result always ends in "}", which no auxiliary suffix contains. A client that chooses its own key,
+// such as "x:swl", can therefore never reach the auxiliary keys of another one.
 func (r *Redis) baseKey(key string) string {
-	if strings.ContainsAny(r.prefix, "{}") {
-		return r.prefix + key
-	}
-	if key != "" && !strings.ContainsAny(key, "{}") {
+	if r.prefixHasTag || (key != "" && !strings.ContainsAny(key, "{}")) {
 		return r.prefix + "{" + key + "}"
 	}
 	// Empty keys or keys containing braces use a deterministic hash tag while keeping
 	// the raw key verbatim to guarantee slot co-location and prevent key collisions.
-	return r.prefix + "{" + fnv1aHex(key) + "}:" + key
+	return r.prefix + "{" + fnv1aHex(key) + "}:" + key + "}"
 }
 
 func escapeGlob(s string) string {
@@ -420,24 +433,24 @@ func unlinkKeysInBatches(ctx context.Context, client goredis.UniversalClient, ke
 	return nil
 }
 
-func scanWindowKeys(ctx context.Context, client goredis.UniversalClient, escapedBase string) ([]string, error) {
-	// Scan only known window suffixes (:fw:* and :swc:*) instead of broad ":*" so a
-	// prefix containing "{...}" cannot collide with sibling keys (e.g., "user" vs "user:foo").
-	fwKeys, err := scanMatching(ctx, client, escapedBase+":fw:*")
+// scanWindowKeys returns the fixed window and sliding window counter keys of base. SCAN reads the whole
+// database for every pattern, so it uses one pattern and filters the result.
+func scanWindowKeys(ctx context.Context, client goredis.UniversalClient, base string) ([]string, error) {
+	keys, err := scanMatching(ctx, client, escapeGlob(base)+":*")
 	if err != nil {
 		return nil, err
 	}
-	swcKeys, err := scanMatching(ctx, client, escapedBase+":swc:*")
-	if err != nil {
-		return nil, err
+	return slices.DeleteFunc(keys, func(key string) bool { return !isWindowSuffix(key[len(base):]) }), nil
+}
+
+// isWindowSuffix reports whether suffix is ":fw:" or ":swc:" and a window number. Anything else that the
+// pattern matches could belong to another key.
+func isWindowSuffix(suffix string) bool {
+	number, ok := strings.CutPrefix(suffix, ":fw:")
+	if !ok {
+		number, ok = strings.CutPrefix(suffix, ":swc:")
 	}
-	if len(fwKeys) == 0 && len(swcKeys) == 0 {
-		return nil, nil
-	}
-	keys := make([]string, 0, len(fwKeys)+len(swcKeys))
-	keys = append(keys, fwKeys...)
-	keys = append(keys, swcKeys...)
-	return keys, nil
+	return ok && number != "" && strings.Trim(number, "0123456789") == ""
 }
 
 // Reset removes all state for a key, including auxiliary keys created by different algorithms.
@@ -448,13 +461,12 @@ func (r *Redis) Reset(ctx context.Context, key string) error {
 		return err
 	}
 	fullKey := r.baseKey(key)
-	escapedBase := escapeGlob(fullKey)
 	staticKeys := []string{fullKey, fullKey + ":swl", fullKey + ":swl:seq"}
 
 	switch c := r.client.(type) {
 	case *goredis.ClusterClient:
 		if err := c.ForEachMaster(ctx, func(ctx context.Context, shard *goredis.Client) error {
-			keys, err := scanWindowKeys(ctx, shard, escapedBase)
+			keys, err := scanWindowKeys(ctx, shard, fullKey)
 			if err != nil {
 				return err
 			}
@@ -466,7 +478,7 @@ func (r *Redis) Reset(ctx context.Context, key string) error {
 		return c.Unlink(ctx, staticKeys...).Err()
 	case *goredis.Ring:
 		if err := c.ForEachShard(ctx, func(ctx context.Context, shard *goredis.Client) error {
-			keys, err := scanWindowKeys(ctx, shard, escapedBase)
+			keys, err := scanWindowKeys(ctx, shard, fullKey)
 			if err != nil {
 				return err
 			}
@@ -476,7 +488,7 @@ func (r *Redis) Reset(ctx context.Context, key string) error {
 		}
 		return c.Unlink(ctx, staticKeys...).Err()
 	default:
-		keys, err := scanWindowKeys(ctx, r.client, escapedBase)
+		keys, err := scanWindowKeys(ctx, r.client, fullKey)
 		if err != nil {
 			return err
 		}
