@@ -5,10 +5,15 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.2] - 2026-12-27
+
+Fixes only: there are no API changes, and upgrading needs no changes to your code.
 
 ### Fixed
 - `store.MemoryConfig.MaxEntries` close to the largest `int` overflowed and capped the store at 64 entries. It now works as a very high limit.
+
+### Security
+- `middleware/gin` and `middleware/echo` now require `golang.org/x/net` v0.64.0, which fixes two known vulnerabilities. RateShield doesn't call the affected code, but security scanners may have reported the old version.
 
 ## [0.6.1] - 2026-12-26
 
