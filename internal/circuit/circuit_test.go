@@ -230,3 +230,28 @@ func TestBreaker_HalfOpenABAGenerationSafety(t *testing.T) {
 		t.Fatalf("expected cycle 2 ReportSuccessGen to close breaker, got %v", cb.State())
 	}
 }
+
+// Only failures in a row open the breaker: occasional errors on a healthy server must not.
+func TestBreaker_SuccessResetsFailureCount(t *testing.T) {
+	cb := New(Config{FailureThreshold: 2})
+	for range 5 {
+		cb.ReportFailure()
+		cb.ReportSuccess()
+	}
+	if got := cb.State(); got != StateClosed {
+		t.Errorf("state = %v after alternating failures and successes, want CLOSED", got)
+	}
+	cb.ReportFailure()
+	cb.ReportFailure()
+	if got := cb.State(); got != StateOpen {
+		t.Errorf("state = %v after two failures in a row, want OPEN", got)
+	}
+}
+
+func TestState_String(t *testing.T) {
+	for state, want := range map[State]string{StateClosed: "CLOSED", StateOpen: "OPEN", StateHalfOpen: "HALF_OPEN", State(99): "UNKNOWN"} {
+		if got := state.String(); got != want {
+			t.Errorf("State(%d) = %q, want %q", int32(state), got, want)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -433,5 +434,76 @@ func TestRedisStore_SlidingWindowCounterRetryAfterIsExact(t *testing.T) {
 				t.Errorf("RetryAfter=%v is too short: %+v", denied.RetryAfter, res)
 			}
 		})
+	}
+}
+
+// Cluster and Ring clients spread keys over several servers, so Reset has to look on each of them.
+func TestRedisStore_ResetOnClusterAndRing(t *testing.T) {
+	a, b := miniredis.RunT(t), miniredis.RunT(t)
+	clients := map[string]goredis.UniversalClient{
+		"cluster": goredis.NewClusterClient(&goredis.ClusterOptions{Addrs: []string{a.Addr()}}),
+		"ring":    goredis.NewRing(&goredis.RingOptions{Addrs: map[string]string{"a": a.Addr(), "b": b.Addr()}}),
+	}
+	for name, client := range clients {
+		s, err := New(Config{Client: client, Prefix: name + ":"})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		for _, alg := range realAlgorithms {
+			for i := range 10 {
+				key := fmt.Sprint(alg.name, i)
+				for j, want := range []bool{true, false} {
+					if res, err := alg.allow(t.Context(), s, key, 1, 24*time.Hour, 1); err != nil || res.Allowed != want {
+						t.Fatalf("%s %s request %d: res=%+v err=%v, want allowed=%v", name, key, j+1, res, err, want)
+					}
+				}
+			}
+			for i := range 9 {
+				if err := s.Reset(t.Context(), fmt.Sprint(alg.name, i)); err != nil {
+					t.Fatalf("%s Reset: %v", name, err)
+				}
+			}
+			for i := range 10 {
+				key := fmt.Sprint(alg.name, i)
+				if res, err := alg.allow(t.Context(), s, key, 1, 24*time.Hour, 1); err != nil || res.Allowed != (i < 9) {
+					t.Errorf("%s %s after Reset: res=%+v err=%v, want allowed=%v", name, key, res, err, i < 9)
+				}
+			}
+		}
+	}
+}
+
+// Callers choose between failing open and closed, so an outage must surface as an error everywhere.
+func TestRedisStore_ReturnsErrorsWhenRedisIsDown(t *testing.T) {
+	mr := miniredis.RunT(t)
+	addr := mr.Addr()
+	clients := map[string]goredis.UniversalClient{
+		"single":  goredis.NewClient(&goredis.Options{Addr: addr, MaxRetries: -1, DialerRetries: 1, DialTimeout: 200 * time.Millisecond}),
+		"cluster": goredis.NewClusterClient(&goredis.ClusterOptions{Addrs: []string{addr}, MaxRedirects: -1, MaxRetries: -1, DialerRetries: 1, DialTimeout: 200 * time.Millisecond}),
+	}
+	mr.Close()
+	for name, client := range clients {
+		s, err := New(Config{Client: client})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		for _, alg := range realAlgorithms {
+			if res, err := alg.allow(t.Context(), s, "k", 1, time.Minute, 1); err == nil || res.Allowed {
+				t.Errorf("%s %s: res=%+v err=%v, want an error", name, alg.name, res, err)
+			}
+		}
+		if err := s.Reset(t.Context(), "k"); err == nil {
+			t.Errorf("%s: Reset reported success", name)
+		}
+	}
+}
+
+func TestParseEvalResult_RejectsUnexpectedReplies(t *testing.T) {
+	for _, raw := range []any{nil, "OK", []any{int64(1)}, []any{int64(1), "2", int64(3), int64(4)}} {
+		if res, err := parseEvalResult(raw, time.Now()); err == nil || res.Allowed {
+			t.Errorf("reply %v: res=%+v err=%v, want an error", raw, res, err)
+		}
 	}
 }

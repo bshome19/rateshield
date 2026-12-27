@@ -3,351 +3,15 @@ package rateshield
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/bshome19/rateshield/store"
 )
-
-func TestResult_Allowed(t *testing.T) {
-	now := time.Now()
-	result := &Result{
-		Allowed:    true,
-		Limit:      100,
-		Remaining:  95,
-		ResetAt:    now.Add(time.Minute),
-		RetryAfter: 0,
-	}
-
-	if !result.Allowed {
-		t.Error("Expected Allowed to be true")
-	}
-
-	if result.Limit != 100 {
-		t.Errorf("Expected Limit 100, got %d", result.Limit)
-	}
-
-	if result.Remaining != 95 {
-		t.Errorf("Expected Remaining 95, got %d", result.Remaining)
-	}
-
-	if result.ResetAt.IsZero() {
-		t.Error("Expected ResetAt to be set")
-	}
-
-	if result.RetryAfter != 0 {
-		t.Errorf("Expected RetryAfter 0, got %v", result.RetryAfter)
-	}
-}
-
-func TestResult_Denied(t *testing.T) {
-	now := time.Now()
-	result := &Result{
-		Allowed:    false,
-		Limit:      100,
-		Remaining:  0,
-		ResetAt:    now.Add(time.Minute),
-		RetryAfter: 30 * time.Second,
-	}
-
-	if result.Allowed {
-		t.Error("Expected Allowed to be false")
-	}
-
-	if result.Remaining != 0 {
-		t.Errorf("Expected Remaining 0, got %d", result.Remaining)
-	}
-
-	if result.RetryAfter != 30*time.Second {
-		t.Errorf("Expected RetryAfter 30s, got %v", result.RetryAfter)
-	}
-}
-
-func TestResult_ZeroValues(t *testing.T) {
-	result := &Result{}
-
-	if result.Allowed {
-		t.Error("Zero value Allowed should be false")
-	}
-
-	if result.Limit != 0 {
-		t.Errorf("Zero value Limit should be 0, got %d", result.Limit)
-	}
-
-	if result.Remaining != 0 {
-		t.Errorf("Zero value Remaining should be 0, got %d", result.Remaining)
-	}
-
-	if !result.ResetAt.IsZero() {
-		t.Error("Zero value ResetAt should be zero time")
-	}
-
-	if result.RetryAfter != 0 {
-		t.Errorf("Zero value RetryAfter should be 0, got %v", result.RetryAfter)
-	}
-}
-
-// mockLimiter is a mock implementation of the Limiter interface for testing
-type mockLimiter struct {
-	allowResult Result
-	allowErr    error
-	resetErr    error
-	allowCalls  int
-	resetCalls  int
-	lastKey     string
-	lastN       int64
-}
-
-func newMockLimiter(result Result, err error) *mockLimiter {
-	return &mockLimiter{
-		allowResult: result,
-		allowErr:    err,
-	}
-}
-
-func (m *mockLimiter) Allow(ctx context.Context, key string) (Result, error) {
-	m.allowCalls++
-	m.lastKey = key
-	m.lastN = 1
-	return m.allowResult, m.allowErr
-}
-
-func (m *mockLimiter) AllowN(ctx context.Context, key string, n int64) (Result, error) {
-	m.allowCalls++
-	m.lastKey = key
-	m.lastN = n
-	return m.allowResult, m.allowErr
-}
-
-func (m *mockLimiter) Reset(ctx context.Context, key string) error {
-	m.resetCalls++
-	m.lastKey = key
-	return m.resetErr
-}
-
-func (m *mockLimiter) Close() error {
-	return nil
-}
-
-func TestLimiterInterface(t *testing.T) {
-	// Verify mockLimiter implements Limiter interface
-	var _ Limiter = (*mockLimiter)(nil)
-}
-
-func TestMockLimiter_Allow(t *testing.T) {
-	expectedResult := Result{
-		Allowed:   true,
-		Limit:     100,
-		Remaining: 99,
-	}
-
-	mock := newMockLimiter(expectedResult, nil)
-	ctx := context.Background()
-
-	result, err := mock.Allow(ctx, "test-key")
-
-	if err != nil {
-		t.Errorf("Unexpected error: %v", err)
-	}
-
-	if result != expectedResult {
-		t.Error("Result does not match expected")
-	}
-
-	if mock.allowCalls != 1 {
-		t.Errorf("Expected 1 Allow call, got %d", mock.allowCalls)
-	}
-
-	if mock.lastKey != "test-key" {
-		t.Errorf("Expected key 'test-key', got '%s'", mock.lastKey)
-	}
-
-	if mock.lastN != 1 {
-		t.Errorf("Expected n=1, got %d", mock.lastN)
-	}
-}
-
-func TestMockLimiter_AllowError(t *testing.T) {
-	expectedErr := errors.New("storage error")
-	mock := newMockLimiter(Result{}, expectedErr)
-	ctx := context.Background()
-
-	result, err := mock.Allow(ctx, "test-key")
-
-	if !errors.Is(err, expectedErr) {
-		t.Errorf("Expected error %v, got %v", expectedErr, err)
-	}
-
-	if result != (Result{}) {
-		t.Error("Expected zero result on error")
-	}
-}
-
-func TestMockLimiter_AllowN(t *testing.T) {
-	expectedResult := Result{
-		Allowed:   true,
-		Limit:     100,
-		Remaining: 90,
-	}
-
-	mock := newMockLimiter(expectedResult, nil)
-	ctx := context.Background()
-
-	result, err := mock.AllowN(ctx, "test-key", 10)
-
-	if err != nil {
-		t.Errorf("Unexpected error: %v", err)
-	}
-
-	if result != expectedResult {
-		t.Error("Result does not match expected")
-	}
-
-	if mock.lastN != 10 {
-		t.Errorf("Expected n=10, got %d", mock.lastN)
-	}
-}
-
-func TestMockLimiter_Reset(t *testing.T) {
-	mock := &mockLimiter{}
-	ctx := context.Background()
-
-	err := mock.Reset(ctx, "test-key")
-
-	if err != nil {
-		t.Errorf("Unexpected error: %v", err)
-	}
-
-	if mock.resetCalls != 1 {
-		t.Errorf("Expected 1 Reset call, got %d", mock.resetCalls)
-	}
-
-	if mock.lastKey != "test-key" {
-		t.Errorf("Expected key 'test-key', got '%s'", mock.lastKey)
-	}
-}
-
-func TestMockLimiter_ResetError(t *testing.T) {
-	expectedErr := errors.New("reset error")
-	mock := &mockLimiter{resetErr: expectedErr}
-	ctx := context.Background()
-
-	err := mock.Reset(ctx, "test-key")
-
-	if !errors.Is(err, expectedErr) {
-		t.Errorf("Expected error %v, got %v", expectedErr, err)
-	}
-}
-
-func TestLimiterInterface_Compatibility(t *testing.T) {
-	// Test that we can use Limiter interface polymorphically
-	limiter := Limiter(newMockLimiter(Result{Allowed: true}, nil))
-	ctx := context.Background()
-
-	result, err := limiter.Allow(ctx, "key")
-	if err != nil {
-		t.Errorf("Unexpected error: %v", err)
-	}
-	if !result.Allowed {
-		t.Error("Expected request to be allowed")
-	}
-}
-
-func TestResult_ResetAtInFuture(t *testing.T) {
-	now := time.Now()
-	resetAt := now.Add(5 * time.Minute)
-
-	result := &Result{
-		Allowed: true,
-		ResetAt: resetAt,
-	}
-
-	if result.ResetAt.Before(now) {
-		t.Error("ResetAt should be in the future")
-	}
-
-	duration := result.ResetAt.Sub(now)
-	if duration < 4*time.Minute || duration > 6*time.Minute {
-		t.Errorf("ResetAt duration unexpected: %v", duration)
-	}
-}
-
-func TestResult_RetryAfterDuration(t *testing.T) {
-	tests := []struct {
-		name       string
-		retryAfter time.Duration
-	}{
-		{"zero", 0},
-		{"one second", time.Second},
-		{"30 seconds", 30 * time.Second},
-		{"one minute", time.Minute},
-		{"sub-second", 500 * time.Millisecond},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := &Result{
-				Allowed:    false,
-				RetryAfter: tt.retryAfter,
-			}
-
-			if result.RetryAfter != tt.retryAfter {
-				t.Errorf("Expected RetryAfter %v, got %v", tt.retryAfter, result.RetryAfter)
-			}
-		})
-	}
-}
-
-// Test errors
-func TestErrors(t *testing.T) {
-	if ErrInvalidKey == nil {
-		t.Error("ErrInvalidKey should not be nil")
-	}
-	if ErrInvalidKey.Error() == "" {
-		t.Error("ErrInvalidKey should have a message")
-	}
-
-	if ErrInvalidConfig == nil {
-		t.Error("ErrInvalidConfig should not be nil")
-	}
-	if ErrInvalidConfig.Error() == "" {
-		t.Error("ErrInvalidConfig should have a message")
-	}
-}
-
-func TestErrors_Unique(t *testing.T) {
-	// Ensure all errors are unique
-	errs := []error{
-		ErrInvalidKey,
-		ErrInvalidConfig,
-	}
-
-	for i := 0; i < len(errs); i++ {
-		for j := i + 1; j < len(errs); j++ {
-			if errors.Is(errs[i], errs[j]) {
-				t.Errorf("Errors at index %d and %d should be different", i, j)
-			}
-			if errs[i].Error() == errs[j].Error() {
-				t.Errorf("Error messages at index %d and %d should be different", i, j)
-			}
-		}
-	}
-}
-
-func TestErrors_Is(t *testing.T) {
-	// Test that errors can be compared with errors.Is
-	if !errors.Is(ErrInvalidConfig, ErrInvalidConfig) {
-		t.Error("ErrInvalidConfig should match itself")
-	}
-
-	if errors.Is(ErrInvalidConfig, ErrInvalidKey) {
-		t.Error("ErrInvalidConfig should not match ErrInvalidKey")
-	}
-	if ErrInvalidCost == nil || errors.Is(ErrInvalidCost, ErrInvalidKey) {
-		t.Error("ErrInvalidCost should be defined and distinct")
-	}
-}
 
 func TestLimiters_RejectInvalidCostAndNegativeTTL(t *testing.T) {
 	ctx := t.Context()
@@ -482,18 +146,23 @@ type failingPrimaryStore struct {
 }
 
 func (f *failingPrimaryStore) Reset(ctx context.Context, key string) error { return f.err }
+
 func (f *failingPrimaryStore) AllowTokenBucket(ctx context.Context, req store.TokenBucketRequest) (store.EvalResult, error) {
 	return store.EvalResult{}, f.err
 }
+
 func (f *failingPrimaryStore) AllowFixedWindow(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	return store.EvalResult{}, f.err
 }
+
 func (f *failingPrimaryStore) AllowSlidingWindowCounter(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	return store.EvalResult{}, f.err
 }
+
 func (f *failingPrimaryStore) AllowSlidingWindowLog(ctx context.Context, req store.WindowRequest) (store.EvalResult, error) {
 	return store.EvalResult{}, f.err
 }
+
 func (f *failingPrimaryStore) Close() error { return nil }
 
 func TestLimiters_PropagateScaledFallbackLimit(t *testing.T) {
@@ -606,5 +275,226 @@ func TestLimiters_RejectNaNInfRateAndWindowOverflow(t *testing.T) {
 	time.Sleep(40 * time.Millisecond) // > default 20ms TTL, < dynamic 200ms window
 	if res, err := dynSW.Allow(ctx, "long"); err != nil || res.Allowed {
 		t.Fatalf("expected dynamic long-window entry to survive past default TTL, got res=%+v err=%v", res, err)
+	}
+}
+
+type ctxKey struct{}
+
+// Hooks and policy resolvers need the request's context for tracing and cancellation.
+func TestCallbacks_ReceiveRequestContext(t *testing.T) {
+	ctx := context.WithValue(t.Context(), ctxKey{}, "trace-1")
+	for _, alg := range allAlgorithms {
+		var calls []string
+		note := func(ctx context.Context, what, key string) {
+			calls = append(calls, fmt.Sprintf("%s %s %v", what, key, ctx.Value(ctxKey{})))
+		}
+		hooks := Hooks{
+			OnAllow: func(ctx context.Context, key string, _ Result) { note(ctx, "allow", key) },
+			OnDeny:  func(ctx context.Context, key string, _ Result) { note(ctx, "deny", key) },
+			OnError: func(ctx context.Context, key string, _ error) { note(ctx, "error", key) },
+		}
+		resolver := func(ctx context.Context, key string) (Policy, bool) {
+			note(ctx, "policy", key)
+			return Policy{}, key == "bad"
+		}
+		lim, err := New(append(quota(alg, 1), WithHooks(hooks), WithPolicyResolver(resolver))...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		for _, key := range []string{"k", "k", "bad"} {
+			if _, err := lim.Allow(ctx, key); err != nil {
+				t.Fatalf("Allow: %v", err)
+			}
+		}
+		_ = lim.Close()
+
+		down, err := New(append(quota(alg, 1), WithHooks(hooks), WithStore(&failingPrimaryStore{err: errors.New("down")}))...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if res, err := down.Allow(ctx, "down"); err == nil || res != (Result{}) {
+			t.Errorf("failing store: res=%+v err=%v, want an error and a zero Result", res, err)
+		}
+
+		want := []string{
+			"policy k trace-1", "allow k trace-1",
+			"policy k trace-1", "deny k trace-1",
+			"policy bad trace-1", "error bad trace-1", "allow bad trace-1",
+			"error down trace-1",
+		}
+		if !slices.Equal(calls, want) {
+			t.Errorf("algorithm %d: calls = %q, want %q", alg, calls, want)
+		}
+	}
+}
+
+func TestErrInvalidCost_IsTheStoreError(t *testing.T) {
+	if !errors.Is(ErrInvalidCost, store.ErrInvalidCost) {
+		t.Error("store.ErrInvalidCost and ErrInvalidCost should be the same error")
+	}
+}
+
+// Allow replaced AllowFast, so it must not allocate either, even through the interface.
+func TestAllow_DoesNotAllocate(t *testing.T) {
+	for _, alg := range []Algorithm{TokenBucketAlgorithm, FixedWindowAlgorithm, SlidingWindowCounterAlgorithm} {
+		lim, err := New(quota(alg, 1000)...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ctx := t.Context()
+		allocs := testing.AllocsPerRun(200, func() {
+			if _, err := lim.Allow(ctx, "k"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		_ = lim.Close()
+		if allocs != 0 {
+			t.Errorf("algorithm %d: Allow makes %v allocations, want 0", alg, allocs)
+		}
+	}
+}
+
+var allAlgorithms = []Algorithm{
+	TokenBucketAlgorithm, FixedWindowAlgorithm, SlidingWindowLogAlgorithm, SlidingWindowCounterAlgorithm,
+}
+
+// quota returns options granting limit requests that do not refill during a test.
+func quota(alg Algorithm, limit int64) []Option {
+	if alg == TokenBucketAlgorithm {
+		return []Option{WithAlgorithm(alg), WithRate(0.0001), WithCapacity(limit)}
+	}
+	return []Option{WithAlgorithm(alg), WithLimit(limit), WithWindow(24 * time.Hour)}
+}
+
+// An unusable policy must neither lift the limit nor fail the request.
+func TestPolicyResolver_InvalidPolicyKeepsConfiguredLimit(t *testing.T) {
+	policies := map[string]Policy{
+		"zero value":   {},
+		"zero limit":   {Rate: 0, Capacity: 0, Limit: 0, Window: time.Hour},
+		"negative ttl": {Rate: 1, Capacity: 100, Limit: 100, Window: time.Hour, TTL: -1},
+	}
+	for _, alg := range allAlgorithms {
+		for name, policy := range policies {
+			t.Run(name, func(t *testing.T) {
+				var hookErrs []error
+				lim, err := New(append(quota(alg, 2),
+					WithPolicyResolver(func(context.Context, string) (Policy, bool) { return policy, true }),
+					WithHooks(Hooks{OnError: func(_ context.Context, key string, err error) {
+						if key != "tenant" {
+							t.Errorf("OnError key = %q, want tenant", key)
+						}
+						hookErrs = append(hookErrs, err)
+					}}),
+				)...)
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				defer func() { _ = lim.Close() }()
+
+				for i, want := range []bool{true, true, false} {
+					res, err := lim.Allow(t.Context(), "tenant")
+					if err != nil || res.Allowed != want || res.Limit != 2 {
+						t.Fatalf("algorithm %d request %d: res=%+v err=%v, want allowed=%v with limit 2", alg, i+1, res, err, want)
+					}
+				}
+				if len(hookErrs) != 3 {
+					t.Fatalf("OnError called %d times, want 3", len(hookErrs))
+				}
+				if !errors.Is(hookErrs[0], ErrInvalidConfig) {
+					t.Errorf("OnError err = %v, want ErrInvalidConfig", hookErrs[0])
+				}
+			})
+		}
+	}
+}
+
+// Closing one limiter must not break others that share its store.
+func TestLimiterClose_LeavesCallerStoreOpen(t *testing.T) {
+	for _, alg := range allAlgorithms {
+		st := &closeCountingStore{Memory: store.NewMemory()}
+		lim, err := New(append(quota(alg, 1), WithStore(st))...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := lim.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if st.closes != 0 {
+			t.Errorf("algorithm %d: Close closed the caller's store", alg)
+		}
+		_ = st.Memory.Close()
+	}
+}
+
+// The store New creates has a cleanup goroutine that Close must stop.
+func TestLimiterClose_ClosesStoreCreatedByNew(t *testing.T) {
+	const perAlgorithm = 25
+	before := runtime.NumGoroutine()
+	for _, alg := range allAlgorithms {
+		for range perAlgorithm {
+			lim, err := New(quota(alg, 1)...)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			for range 2 { // Close is idempotent
+				if err := lim.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+			}
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > before+5 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > before+5 {
+		t.Errorf("goroutines grew from %d to %d: Close left stores running", before, after)
+	}
+}
+
+func TestReset_RejectsEmptyKey(t *testing.T) {
+	for _, alg := range allAlgorithms {
+		lim, err := New(quota(alg, 1)...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := lim.Reset(t.Context(), ""); !errors.Is(err, ErrInvalidKey) {
+			t.Errorf("algorithm %d: Reset(\"\") = %v, want ErrInvalidKey", alg, err)
+		}
+		_ = lim.Close()
+	}
+}
+
+type ttlStore struct {
+	store.Store
+	ttl time.Duration
+}
+
+func (s *ttlStore) AllowFixedWindow(_ context.Context, req store.WindowRequest) (store.EvalResult, error) {
+	s.ttl = req.TTL
+	return store.EvalResult{Allowed: true}, nil
+}
+
+func TestPolicyResolver_TTL(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		policy Policy
+		want   time.Duration
+	}{
+		{"policy TTL is used", Policy{Limit: 1, Window: time.Minute, TTL: 5 * time.Hour}, 5 * time.Hour},
+		{"limiter TTL is kept when long enough", Policy{Limit: 1, Window: time.Minute}, time.Hour},
+		{"limiter TTL is raised for a longer window", Policy{Limit: 1, Window: 24 * time.Hour}, 48 * time.Hour},
+	} {
+		s := &ttlStore{}
+		lim, err := NewFixedWindow(FixedWindowConfig{
+			Limit: 1, Window: time.Minute, TTL: time.Hour, Store: s,
+			PolicyResolver: func(context.Context, string) (Policy, bool) { return tt.policy, true },
+		})
+		if err != nil {
+			t.Fatalf("NewFixedWindow: %v", err)
+		}
+		if _, err := lim.Allow(t.Context(), "k"); err != nil || s.ttl != tt.want {
+			t.Errorf("%s: ttl=%v err=%v, want %v", tt.name, s.ttl, err, tt.want)
+		}
 	}
 }

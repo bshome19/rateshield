@@ -1,6 +1,8 @@
 package rateshield
 
 import (
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
@@ -343,4 +345,175 @@ func FuzzKeyExtractor(f *testing.F) {
 		_ = hopsExt(req)
 		_ = MaskIPv6(remoteAddr, prefixBits)
 	})
+}
+
+func TestKeyByIP_GroupsIPv6BySubnet(t *testing.T) {
+	tests := []struct{ remoteAddr, want string }{
+		{"[2001:db8:1:2::1]:443", "2001:db8:1:2::/64"},
+		{"[2001:db8:1:2:ffff::9]:443", "2001:db8:1:2::/64"},
+		{"[2001:db8:1:3::1]:443", "2001:db8:1:3::/64"},
+		{"[fe80::1%eth0]:443", "fe80::/64"},
+		{"[::ffff:192.0.2.1]:443", "192.0.2.1"},
+		{"192.0.2.1:443", "192.0.2.1"},
+		{"192.0.2.1", "192.0.2.1"},
+		{"@", "@"},
+	}
+	for _, tt := range tests {
+		r := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
+		r.RemoteAddr = tt.remoteAddr
+		if got := KeyByIP(r); got != tt.want {
+			t.Errorf("KeyByIP(%q) = %q, want %q", tt.remoteAddr, got, tt.want)
+		}
+	}
+}
+
+// Wider grouping must still apply on top of KeyByIP's /64.
+func TestKeyByIPv6Prefix_WidensKeyByIP(t *testing.T) {
+	r := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
+	r.RemoteAddr = "[2001:db8:1:2::1]:443"
+	tests := []struct {
+		bits int
+		base KeyExtractor
+		want string
+	}{
+		{48, nil, "2001:db8:1::/48"},
+		{48, KeyByIP, "2001:db8:1::/48"},
+		{128, nil, "2001:db8:1:2::1/128"},
+		{128, KeyByExactIP, "2001:db8:1:2::1/128"},
+		{128, KeyByIP, "2001:db8:1:2::/64"}, // cannot recover a narrower address
+	}
+	for _, tt := range tests {
+		if got := KeyByIPv6Prefix(tt.bits, tt.base)(r); got != tt.want {
+			t.Errorf("KeyByIPv6Prefix(%d) = %q, want %q", tt.bits, got, tt.want)
+		}
+	}
+}
+
+func TestNewTrustedIPExtractor_RejectsUnusableConfig(t *testing.T) {
+	lan := netip.MustParsePrefix("10.0.0.0/8")
+	tests := []struct {
+		name string
+		cfg  TrustedIPConfig
+	}{
+		{"nothing trusted", TrustedIPConfig{}},
+		{"only IPv6 masking", TrustedIPConfig{IPv6PrefixBits: 64}},
+		{"blank proxy", TrustedIPConfig{TrustedProxies: []string{" "}}},
+		{"negative hops", TrustedIPConfig{TrustedHops: -1}},
+		{"negative hops with proxies", TrustedIPConfig{TrustedHops: -1, TrustedProxies: []string{"10.0.0.0/8"}}},
+		{"invalid prefix", TrustedIPConfig{TrustedProxyPrefixes: []netip.Prefix{lan, {}}}},
+		{"hops and proxies", TrustedIPConfig{TrustedHops: 1, TrustedProxies: []string{"10.0.0.0/8"}}},
+		{"hops and prefixes", TrustedIPConfig{TrustedHops: 1, TrustedProxyPrefixes: []netip.Prefix{lan}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if ext, err := NewTrustedIPExtractor(tt.cfg); !errors.Is(err, ErrInvalidConfig) || ext != nil {
+				t.Errorf("extractor set=%v err=%v, want ErrInvalidConfig", ext != nil, err)
+			}
+		})
+	}
+	for _, cfg := range []TrustedIPConfig{
+		{TrustedHops: 1},
+		{TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1"}},
+		{TrustedProxyPrefixes: []netip.Prefix{lan}, IPv6PrefixBits: 64},
+	} {
+		if _, err := NewTrustedIPExtractor(cfg); err != nil {
+			t.Errorf("valid config %+v rejected: %v", cfg, err)
+		}
+	}
+}
+
+// A user ID that looks like an address must not share that client's quota.
+func TestKeyByUserAndEndpoint_UserCannotMatchAnIP(t *testing.T) {
+	key := KeyByUserAndEndpoint("X-User-ID")
+	anonymous := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	anonymous.RemoteAddr = "192.0.2.9:1"
+	user := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	user.Header.Set("X-User-ID", "192.0.2.9")
+	if a, u := key(anonymous), key(user); a == u {
+		t.Errorf("anonymous client and user share key %q", a)
+	}
+}
+
+// Behind a proxy, IPv6 clients must be grouped by /64 unless configured otherwise, as in KeyByIP.
+func TestTrustedIPExtractors_GroupIPv6BySubnet(t *testing.T) {
+	const (
+		proxy  = "10.0.0.5:8080"
+		client = "2001:db8:1:2::1"
+	)
+	build := func(cfg TrustedIPConfig) KeyExtractor {
+		t.Helper()
+		ext, err := NewTrustedIPExtractor(cfg)
+		if err != nil {
+			t.Fatalf("NewTrustedIPExtractor(%+v): %v", cfg, err)
+		}
+		return ext
+	}
+	lan := []string{"10.0.0.0/8"}
+	proxies := build(TrustedIPConfig{TrustedProxies: lan})
+	tests := []struct {
+		name                    string
+		ext                     KeyExtractor
+		remoteAddr, header, val string
+		want                    string
+	}{
+		{"hops", KeyByTrustedHops(1), proxy, "X-Forwarded-For", client, "2001:db8:1:2::/64"},
+		{"hops, real IP header", KeyByTrustedHops(1), proxy, "X-Real-IP", client, "2001:db8:1:2::/64"},
+		{"hops, no header", KeyByTrustedHops(1), "[" + client + "]:1", "", "", "2001:db8:1:2::/64"},
+		{"invalid hops", KeyByTrustedHops(0), "[" + client + "]:1", "", "", "2001:db8:1:2::/64"},
+		{"proxies", proxies, proxy, "X-Forwarded-For", client, "2001:db8:1:2::/64"},
+		{"proxies, untrusted peer", proxies, "[" + client + "]:1", "", "", "2001:db8:1:2::/64"},
+		{"proxies, IPv4 client", proxies, proxy, "X-Forwarded-For", "192.0.2.1", "192.0.2.1"},
+		{"wider prefix", build(TrustedIPConfig{TrustedProxies: lan, IPv6PrefixBits: 48}), proxy, "X-Forwarded-For", client, "2001:db8:1::/48"},
+		{"exact address", build(TrustedIPConfig{TrustedHops: 1, IPv6PrefixBits: 128}), proxy, "X-Forwarded-For", client, client + "/128"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+			r.RemoteAddr = tt.remoteAddr
+			if tt.header != "" {
+				r.Header.Set(tt.header, tt.val)
+			}
+			if got := tt.ext(r); got != tt.want {
+				t.Errorf("key = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewTrustedIPExtractor_WhichHeaderWins(t *testing.T) {
+	proxies := TrustedIPConfig{TrustedProxies: []string{"10.0.0.0/8"}}
+	tests := []struct {
+		name     string
+		cfg      TrustedIPConfig
+		xff, xri string
+		want     string
+	}{
+		{"X-Real-IP when there is no X-Forwarded-For", proxies, "", "203.0.113.7", "203.0.113.7"},
+		{"X-Forwarded-For before X-Real-IP", proxies, "203.0.113.8", "203.0.113.7", "203.0.113.8"},
+		{"X-Real-IP naming a trusted proxy is ignored", proxies, "", "10.9.9.9", "10.0.0.1"},
+		{"only trusted proxies in X-Forwarded-For", proxies, "10.0.0.3, 10.0.0.2", "", "10.0.0.3"},
+		{"fewer hops than expected", TrustedIPConfig{TrustedHops: 3}, "203.0.113.8", "", "203.0.113.8"},
+	}
+	for _, tt := range tests {
+		extract, err := NewTrustedIPExtractor(tt.cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		r.RemoteAddr = "10.0.0.1:1234"
+		if tt.xff != "" {
+			r.Header.Set("X-Forwarded-For", tt.xff)
+		}
+		if tt.xri != "" {
+			r.Header.Set("X-Real-IP", tt.xri)
+		}
+		if got := extract(r); got != tt.want {
+			t.Errorf("%s: key %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	for _, bad := range []string{"10.0.0.300", "10.0.0.0/99"} {
+		if _, err := NewTrustedIPExtractor(TrustedIPConfig{TrustedProxies: []string{bad}}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("proxy %q: err=%v, want ErrInvalidConfig", bad, err)
+		}
+	}
 }

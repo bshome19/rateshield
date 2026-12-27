@@ -3,14 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
-	"fmt"
 	"github.com/bshome19/rateshield/internal/circuit"
-	"slices"
 )
 
 type errStore struct{}
@@ -18,18 +18,23 @@ type errStore struct{}
 func (e *errStore) Reset(ctx context.Context, key string) error {
 	return errors.New("redis connection failed")
 }
+
 func (e *errStore) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error) {
 	return EvalResult{}, errors.New("redis connection failed")
 }
+
 func (e *errStore) AllowFixedWindow(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return EvalResult{}, errors.New("redis connection failed")
 }
+
 func (e *errStore) AllowSlidingWindowCounter(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return EvalResult{}, errors.New("redis connection failed")
 }
+
 func (e *errStore) AllowSlidingWindowLog(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return EvalResult{}, errors.New("redis connection failed")
 }
+
 func (e *errStore) Close() error {
 	return nil
 }
@@ -140,18 +145,23 @@ type cancelOnCallStore struct {
 }
 
 func (c *cancelOnCallStore) Reset(ctx context.Context, key string) error { return c.err }
+
 func (c *cancelOnCallStore) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error) {
 	return EvalResult{}, c.err
 }
+
 func (c *cancelOnCallStore) AllowFixedWindow(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return EvalResult{}, c.err
 }
+
 func (c *cancelOnCallStore) AllowSlidingWindowCounter(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return EvalResult{}, c.err
 }
+
 func (c *cancelOnCallStore) AllowSlidingWindowLog(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return EvalResult{}, c.err
 }
+
 func (c *cancelOnCallStore) Close() error { return nil }
 
 func TestFallbackStore_FallbackScaleFactor(t *testing.T) {
@@ -276,21 +286,26 @@ type panicOnceStore struct {
 }
 
 func (p *panicOnceStore) Reset(ctx context.Context, key string) error { return nil }
+
 func (p *panicOnceStore) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error) {
 	if p.panicNow {
 		panic("boom")
 	}
 	return EvalResult{Allowed: true}, nil
 }
+
 func (p *panicOnceStore) AllowFixedWindow(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return p.AllowTokenBucket(ctx, TokenBucketRequest{Key: req.Key})
 }
+
 func (p *panicOnceStore) AllowSlidingWindowCounter(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return p.AllowTokenBucket(ctx, TokenBucketRequest{Key: req.Key})
 }
+
 func (p *panicOnceStore) AllowSlidingWindowLog(ctx context.Context, req WindowRequest) (EvalResult, error) {
 	return p.AllowTokenBucket(ctx, TokenBucketRequest{Key: req.Key})
 }
+
 func (p *panicOnceStore) Close() error { return nil }
 
 func TestFallbackStore_HalfOpenPanicReleasesProbe(t *testing.T) {
@@ -453,5 +468,112 @@ func TestFallbackStore_ForwardsRequestsAndContext(t *testing.T) {
 			t.Errorf("%s: callbacks %q, want %q", method, calls, want)
 		}
 		_ = fb.Close()
+	}
+}
+
+type ttlRecordingStore struct {
+	*Memory
+	ttl time.Duration
+}
+
+func (s *ttlRecordingStore) AllowTokenBucket(ctx context.Context, req TokenBucketRequest) (EvalResult, error) {
+	s.ttl = req.TTL
+	return s.Memory.AllowTokenBucket(ctx, req)
+}
+
+// Rate scales exactly but capacity is floored at 1, so a scaled bucket can refill more
+// slowly than the original one and needs its TTL recalculated.
+func TestFallbackStore_ScaledTokenBucketTTLCoversRefill(t *testing.T) {
+	sec := &ttlRecordingStore{Memory: NewMemory()}
+	fs := mustFallback(t, FallbackConfig{
+		Primary:             &errStore{},
+		Secondary:           sec,
+		FallbackScaleFactor: 0.01,
+	})
+	defer func() { _ = fs.Close() }()
+
+	// Original refill: 2/0.1 = 20s. Scaled refill: 1/0.001 = 1000s.
+	if _, err := fs.AllowTokenBucket(context.Background(), TokenBucketRequest{Key: "k", Rate: 0.1, Capacity: 2, Cost: 1, TTL: 20 * time.Second}); err != nil {
+		t.Fatalf("AllowTokenBucket: %v", err)
+	}
+	if sec.ttl < 1000*time.Second {
+		t.Fatalf("secondary TTL = %v, want at least the 1000s refill time", sec.ttl)
+	}
+}
+
+func TestFallbackStore_HalfOpenDuringProbe(t *testing.T) {
+	var fb *FallbackStore
+	var during CircuitState
+	fail := true
+	primary := &probeStore{Store: NewMemory(), reset: func() error {
+		during = fb.BreakerState()
+		if fail {
+			return errors.New("down")
+		}
+		return nil
+	}}
+	fb = mustFallback(t, FallbackConfig{Primary: primary, Secondary: NewMemory(), FailureThreshold: 1, SuccessThreshold: 1, Cooldown: time.Millisecond})
+	defer func() { _ = fb.Close() }()
+
+	if err := fb.Reset(t.Context(), "k"); err == nil {
+		t.Error("Reset hid the primary's error")
+	}
+	if got := fb.BreakerState(); during != CircuitClosed || got != CircuitOpen {
+		t.Errorf("breaker went %v -> %v, want CLOSED -> OPEN", during, got)
+	}
+	fail = false
+	time.Sleep(5 * time.Millisecond)
+	if err := fb.Reset(t.Context(), "k"); err != nil {
+		t.Errorf("Reset: %v", err)
+	}
+	if got := fb.BreakerState(); during != CircuitHalfOpen || got != CircuitClosed {
+		t.Errorf("breaker went %v -> %v, want HALF_OPEN -> CLOSED", during, got)
+	}
+	if got := CircuitState(99).String(); got != "UNKNOWN" {
+		t.Errorf("unknown state = %q", got)
+	}
+}
+
+// probeStore runs reset and closeErr in place of the wrapped store's own Reset and Close.
+type probeStore struct {
+	Store
+	reset    func() error
+	closeErr error
+}
+
+func (s *probeStore) Reset(context.Context, string) error { return s.reset() }
+
+func (s *probeStore) Close() error { return errors.Join(s.Store.Close(), s.closeErr) }
+
+func TestFallbackStore_ReportsSecondaryErrors(t *testing.T) {
+	down := errors.New("secondary down")
+	secondary := &probeStore{Store: NewMemory(), reset: func() error { return down }, closeErr: down}
+	fb := mustFallback(t, FallbackConfig{Primary: NewMemory(), Secondary: secondary})
+	if err := fb.Reset(t.Context(), "k"); !errors.Is(err, down) {
+		t.Errorf("Reset: %v, want %v", err, down)
+	}
+	if err := fb.Close(); !errors.Is(err, down) {
+		t.Errorf("Close: %v, want %v", err, down)
+	}
+}
+
+// A request the client has given up on must reach neither store.
+func TestFallbackStore_CanceledRequestUsesNoQuota(t *testing.T) {
+	fb := mustFallback(t, FallbackConfig{Primary: NewMemory(), Secondary: NewMemory()})
+	defer func() { _ = fb.Close() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, allow := range spend(ctx, fb, "k", 1, 1, 48*time.Hour) {
+		if _, err := allow(); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: err=%v, want context.Canceled", name, err)
+		}
+	}
+	if err := fb.Reset(ctx, "k"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Reset: %v, want context.Canceled", err)
+	}
+	for name, allow := range spend(t.Context(), fb, "k", 1, 1, 48*time.Hour) {
+		if res, err := allow(); err != nil || !res.Allowed {
+			t.Errorf("%s after the canceled request: res=%+v err=%v, want allowed", name, res, err)
+		}
 	}
 }
