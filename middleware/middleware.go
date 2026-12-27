@@ -45,11 +45,7 @@ func FormatRetryAfterSeconds(d time.Duration) int64 {
 	if d <= 0 {
 		return 0
 	}
-	secs := int64(math.Ceil(d.Seconds()))
-	if secs < 1 {
-		return 1
-	}
-	return secs
+	return int64(math.Ceil(d.Seconds()))
 }
 
 // FormatDeniedRetryAfterSeconds formats Retry-After for HTTP 429 responses,

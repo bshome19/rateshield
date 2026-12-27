@@ -5,6 +5,11 @@ All notable changes to `rateshield` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- `store.MemoryConfig.MaxEntries` close to the largest `int` overflowed and capped the store at 64 entries. It now works as a very high limit.
+
 ## [0.6.1] - 2026-12-26
 
 Documentation and examples only: the library behaves exactly as in v0.6.0. If you use Fiber behind a proxy, read the first item under Fixed.
