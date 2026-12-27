@@ -224,6 +224,8 @@ func (fs *FallbackStore) allowPrimary(ctx context.Context, fn func() (EvalResult
 	return EvalResult{}, false, err
 }
 
+// Reset clears key in both stores. It returns the first error, but still tries the secondary store if the
+// primary fails.
 func (fs *FallbackStore) Reset(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err

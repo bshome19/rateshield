@@ -100,10 +100,7 @@ func NewMemoryWithConfig(cfg MemoryConfig) *Memory {
 
 	maxPerShard := 0
 	if cfg.MaxEntries > 0 {
-		maxPerShard = (cfg.MaxEntries + numShards - 1) / numShards
-		if maxPerShard < 1 {
-			maxPerShard = 1
-		}
+		maxPerShard = (cfg.MaxEntries-1)/numShards + 1
 	}
 
 	m := &Memory{

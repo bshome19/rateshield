@@ -392,3 +392,32 @@ func TestTokenBucket_Sequential(t *testing.T) {
 		t.Errorf("Expected exactly %d allowed requests, got %d", capacity, allowedCount)
 	}
 }
+
+// A TTL shorter than the refill time must not hand clients a fresh full bucket.
+func TestTokenBucket_ShortTTLDoesNotRefillBucketEarly(t *testing.T) {
+	mem := store.NewMemory()
+	defer func() { _ = mem.Close() }()
+
+	policy := func(_ context.Context, key string) (Policy, bool) {
+		if key == "policy" {
+			return Policy{Rate: 0.01, Capacity: 5, TTL: 10 * time.Millisecond}, true
+		}
+		return Policy{}, false
+	}
+	tb, err := NewTokenBucket(TokenBucketConfig{
+		Rate: 0.01, Capacity: 5, Store: mem, TTL: 10 * time.Millisecond, PolicyResolver: policy,
+	})
+	if err != nil {
+		t.Fatalf("NewTokenBucket: %v", err)
+	}
+
+	for _, key := range []string{"static", "policy"} {
+		if res, err := tb.AllowN(t.Context(), key, 5); err != nil || !res.Allowed {
+			t.Fatalf("%s: drain: res=%+v err=%v", key, res, err)
+		}
+		time.Sleep(30 * time.Millisecond)
+		if res, err := tb.Allow(t.Context(), key); err != nil || res.Allowed {
+			t.Errorf("%s: bucket was reset by TTL expiry: res=%+v err=%v", key, res, err)
+		}
+	}
+}
